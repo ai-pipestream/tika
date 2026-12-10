@@ -1,0 +1,106 @@
+# Licensed to the Apache Software Foundation (ASF) under one or more
+# contributor license agreements.  See the NOTICE file distributed with
+# this work for additional information regarding copyright ownership.
+# The ASF licenses this file to You under the Apache License, Version 2.0
+# (the "License"); you may not use this file except in compliance with
+# the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# The v2 wire contract, checked by WireContractTest. Regenerate it from
+# target/wire-contract.txt after a deliberate change; review the diff.
+enum org.apache.tika.grpc.v2.ParseStatus.Status
+  value 0 STATUS_UNSPECIFIED
+  value 1 STATUS_SUCCESS
+  value 2 STATUS_PARTIAL
+  value 3 STATUS_FAILED
+message org.apache.tika.grpc.v2.BooleanValues
+  field 1 values repeated bool
+message org.apache.tika.grpc.v2.Document
+  field 1 id string
+  field 2 content_type string
+  field 4 parsed_at google.protobuf.Timestamp
+  field 5 status org.apache.tika.grpc.v2.ParseStatus
+  field 6 origin org.apache.tika.grpc.v2.SourceOrigin
+  field 20 metadata org.apache.tika.grpc.v2.DocumentMetadata
+  field 21 extra repeated org.apache.tika.grpc.v2.MetadataField
+message org.apache.tika.grpc.v2.DocumentMetadata
+  field 1 title string
+  field 2 authors repeated string
+  field 3 description string
+  field 4 keywords repeated string
+  field 5 languages repeated string
+  field 6 publishers repeated string
+  field 7 identifiers repeated string
+  field 10 created google.protobuf.Timestamp
+  field 11 modified google.protobuf.Timestamp
+  field 20 rights string
+message org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest
+  field 1 fetcher_id string
+  field 2 fetch_key string
+  field 3 additional_fetch_config_json string
+  reserved 4
+  field 5 parse_context_json string
+  reserved-name emitter_id
+message org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingResponse
+  field 1 fetch_key string
+  field 2 document org.apache.tika.grpc.v2.Document
+message org.apache.tika.grpc.v2.FetchAndParseRequest
+  field 1 fetcher_id string
+  field 2 fetch_key string
+  field 3 additional_fetch_config_json string
+  reserved 4
+  field 5 parse_context_json string
+  reserved-name emitter_id
+message org.apache.tika.grpc.v2.FetchAndParseResponse
+  field 1 fetch_key string
+  field 2 document org.apache.tika.grpc.v2.Document
+message org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingRequest
+  field 1 fetcher_id string
+  field 2 fetch_key string
+  field 3 additional_fetch_config_json string
+  reserved 4
+  field 5 parse_context_json string
+  reserved-name emitter_id
+message org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingResponse
+  field 1 fetch_key string
+  field 2 document org.apache.tika.grpc.v2.Document
+message org.apache.tika.grpc.v2.IntegerValues
+  field 1 values repeated int64
+message org.apache.tika.grpc.v2.MetadataField
+  field 1 key string
+  field 2 value org.apache.tika.grpc.v2.MetadataValue
+message org.apache.tika.grpc.v2.MetadataValue
+  field 1 strings org.apache.tika.grpc.v2.StringValues oneof=values
+  field 2 integers org.apache.tika.grpc.v2.IntegerValues oneof=values
+  field 3 numbers org.apache.tika.grpc.v2.NumberValues oneof=values
+  field 4 booleans org.apache.tika.grpc.v2.BooleanValues oneof=values
+  field 5 timestamps org.apache.tika.grpc.v2.TimestampValues oneof=values
+message org.apache.tika.grpc.v2.NumberValues
+  field 1 values repeated double
+message org.apache.tika.grpc.v2.ParseStatus
+  field 1 status org.apache.tika.grpc.v2.ParseStatus.Status
+  field 2 fetch_parse_time_ms int64
+  field 3 parsers_used repeated string
+  field 4 errors repeated string
+  field 5 tika_version string
+  field 6 pipes_status string
+message org.apache.tika.grpc.v2.SourceOrigin
+  field 1 filename string
+  field 2 byte_size optional int64
+  field 3 parser string
+  field 4 sha256 string
+message org.apache.tika.grpc.v2.StringValues
+  field 1 values repeated string
+message org.apache.tika.grpc.v2.TimestampValues
+  field 1 values repeated google.protobuf.Timestamp
+service org.apache.tika.grpc.v2.TikaV2Service
+  rpc FetchAndParse org.apache.tika.grpc.v2.FetchAndParseRequest -> org.apache.tika.grpc.v2.FetchAndParseResponse
+  rpc FetchAndParseBiDirectionalStreaming stream org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest -> stream org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingResponse
+  rpc FetchAndParseServerSideStreaming org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingRequest -> stream org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingResponse

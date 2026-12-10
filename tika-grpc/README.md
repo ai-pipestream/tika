@@ -45,7 +45,21 @@ The extracted text (`tk:content`) is not part of the `Document`.
 
 [docs/v2-document-contract.md](docs/v2-document-contract.md) explains the design: how
 values get their types, which outcomes are a Document status and which a gRPC status,
-and how v1 stays frozen.
+and how v1 stays frozen. Runnable clients (unary, bidi streaming, a retry policy) are in
+[tika-grpc-examples](../tika-grpc-examples/README.md).
+
+The contract is held by tests, so a change to it is deliberate:
+
+- `WireContractTest` (tika-grpc-api) pins every field number, name, type, reserved slot
+  and RPC to a committed baseline and fails on a change that breaks existing clients.
+- `DocumentBuilderInvariantsTest` (tika-grpc-mapper) checks, on real files and on
+  thousands of seeded random metadata sets, that no key is lost or invented, nothing is
+  typed that Tika does not declare, and a single-valued field never hides a second value.
+- `TikaGrpcV2StatusContractTest` decides the v2 answer for every pipes result status, and
+  fails when tika-pipes adds one nobody has decided.
+- `TikaGrpcV1V2ParityTest` checks, through real forked workers, that every v1 field is in
+  the v2 Document with the same value, and that the unary, server-streaming and bidi RPCs
+  return the same Document.
 
 ### v2 errors, overload and cancellation
 

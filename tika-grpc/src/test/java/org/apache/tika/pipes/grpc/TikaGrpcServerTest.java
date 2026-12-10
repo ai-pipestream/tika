@@ -874,23 +874,24 @@ public class TikaGrpcServerTest {
     }
 
     /**
-     * The v2 side of {@link #testInterruptedFetchAndParseClosesWithUnavailable}: a unary v2
-     * fetch and parse whose handler thread is interrupted (the server shutting down, say) has
-     * no outcome to send, so it must close the call with UNAVAILABLE rather than complete it
-     * without a reply, which a unary client sees as an INTERNAL error. The direct executor
-     * runs the handler on this thread, so interrupting it first makes the wait for a pipes
-     * client throw InterruptedException.
+     * The v2 side of {@link #testInterruptedFetchAndParseClosesWithUnavailable}: a fetch and
+     * parse whose handler thread is interrupted (the server shutting down, say) has no
+     * outcome to send, so unary, server-streaming and bidi v2 calls must each close with
+     * UNAVAILABLE rather than complete without a reply, which a unary client sees as an
+     * INTERNAL error. The direct executor runs the handler on this thread, so interrupting it
+     * first makes the wait for a pipes client throw InterruptedException.
      */
     @Test
     public void testInterruptedV2FetchAndParseClosesWithUnavailable(Resources resources)
             throws Exception {
         String serverName = InProcessServerBuilder.generateName();
         TikaGrpcServerImpl serviceImpl = newService(tikaConfig);
+        TikaGrpcV2ServerImpl v2Impl = new TikaGrpcV2ServerImpl(serviceImpl);
         Server server = InProcessServerBuilder
                 .forName(serverName)
                 .directExecutor()
                 .addService(serviceImpl)
-                .addService(new TikaGrpcV2ServerImpl(serviceImpl))
+                .addService(v2Impl)
                 .build()
                 .start();
         resources.register(server, Duration.ofSeconds(10));
@@ -905,28 +906,54 @@ public class TikaGrpcServerTest {
         String fetchKey = "tika4766-interrupted.html";
         // build the fetcher up front, so only the wait for a pipes client sees the interrupt
         serviceImpl.resolveFetcherId(fetcherId);
+        TikaV2ServiceGrpc.TikaV2ServiceStub stub = TikaV2ServiceGrpc.newStub(channel);
 
-        RecordingObserver<org.apache.tika.grpc.v2.FetchAndParseResponse> v2Observer =
+        RecordingObserver<org.apache.tika.grpc.v2.FetchAndParseResponse> unary =
                 new RecordingObserver<>();
+        RecordingObserver<org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingResponse>
+                serverStreaming = new RecordingObserver<>();
+        RecordingObserver<org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingResponse>
+                biDi = new RecordingObserver<>();
+        org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest biDiRequest =
+                org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest.newBuilder()
+                        .setFetcherId(fetcherId)
+                        .setFetchKey(fetchKey)
+                        .build();
         try {
             Thread.currentThread().interrupt();
-            TikaV2ServiceGrpc.newStub(channel).fetchAndParse(org.apache.tika.grpc.v2.FetchAndParseRequest
-                    .newBuilder()
+            stub.fetchAndParse(org.apache.tika.grpc.v2.FetchAndParseRequest.newBuilder()
                     .setFetcherId(fetcherId)
                     .setFetchKey(fetchKey)
-                    .build(), v2Observer);
+                    .build(), unary);
+            Thread.currentThread().interrupt();
+            stub.fetchAndParseServerSideStreaming(
+                    org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingRequest.newBuilder()
+                            .setFetcherId(fetcherId)
+                            .setFetchKey(fetchKey)
+                            .build(), serverStreaming);
+            // direct, not through a stub: a gRPC client drops its own sends once the call is
+            // closed, but requests already queued at the server still arrive
+            Thread.currentThread().interrupt();
+            StreamObserver<org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest>
+                    requests = v2Impl.fetchAndParseBiDirectionalStreaming(biDi);
+            requests.onNext(biDiRequest);
+            Thread.interrupted();
+            requests.onNext(biDiRequest);
+            requests.onCompleted();
         } finally {
             // the server restores the interrupt it caught; clear it before cleanup waits
             Thread.interrupted();
         }
 
-        assertEquals(0, v2Observer.replies.size(), "there is no outcome to reply with");
-        assertEquals(0, v2Observer.completions.get(),
-                "a unary call with no reply must not be completed");
-        assertEquals(1, v2Observer.errors.size(), "the call must be closed with an error");
-        assertEquals(Status.Code.UNAVAILABLE,
-                Status.fromThrowable(v2Observer.errors.get(0)).getCode(),
-                String.valueOf(v2Observer.errors.get(0)));
+        for (RecordingObserver<?> observer : List.of(unary, serverStreaming, biDi)) {
+            assertEquals(0, observer.replies.size(), "there is no outcome to reply with");
+            assertEquals(0, observer.completions.get(),
+                    "a call closed with an error must not complete");
+            assertEquals(1, observer.errors.size(), "the call must be closed with one error");
+            assertEquals(Status.Code.UNAVAILABLE,
+                    Status.fromThrowable(observer.errors.get(0)).getCode(),
+                    String.valueOf(observer.errors.get(0)));
+        }
     }
 
     /** Records what a call delivered to its client. */
