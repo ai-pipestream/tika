@@ -138,7 +138,7 @@ class TikaGrpcV2StatusContractTest {
             primary = new Metadata();
             primary.set(HttpHeaders.CONTENT_TYPE, "text/plain");
         }
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(),
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(),
                 Mockito.any())).thenReturn(new TikaGrpcServerImpl.FetchParseOutcome(
                 "doc", pipesStatus.name(), null, null, Map.of(), primary, 1L));
         TikaGrpcV2ServerImplTest.Recording<FetchAndParseResponse> observer =
