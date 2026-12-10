@@ -1,0 +1,51 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+// A toy external parser for the adapter example: it splits plain text into
+// sections at lines that start with "# ". It stands in for a parser written in
+// another language and run as its own gRPC service, such as FastWARC.
+
+syntax = "proto3";
+
+package tika.examples.outline.v1;
+
+option java_package = "org.apache.tika.grpc.examples.outline.v1";
+option java_multiple_files = true;
+
+service OutlineService {
+  rpc Outline(OutlineRequest) returns (OutlineResponse) {}
+}
+
+message OutlineRequest {
+  bytes text = 1;
+  // Stop after this many sections; 0 means no limit.
+  int32 max_sections = 2;
+}
+
+message OutlineResponse {
+  repeated Section sections = 1;
+  int64 words = 2;
+  // Set when max_sections stopped the parser before the end of the text.
+  bool stopped_early = 3;
+}
+
+message Section {
+  string heading = 1;
+  int64 words = 2;
+  // The line the heading is on, counted from 1.
+  int32 line = 3;
+}

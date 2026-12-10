@@ -15,6 +15,13 @@
 #
 # The v2 wire contract, checked by WireContractTest. Regenerate it from
 # target/wire-contract.txt after a deliberate change; review the diff.
+enum org.apache.tika.grpc.v2.ExtensionResult.Status
+  value 0 STATUS_UNSPECIFIED
+  value 1 STATUS_OK
+  value 2 STATUS_EMPTY
+  value 3 STATUS_FAILED
+  value 4 STATUS_SKIPPED
+  value 5 STATUS_PARTIAL
 enum org.apache.tika.grpc.v2.ParseStatus.Status
   value 0 STATUS_UNSPECIFIED
   value 1 STATUS_SUCCESS
@@ -30,6 +37,8 @@ message org.apache.tika.grpc.v2.Document
   field 6 origin org.apache.tika.grpc.v2.SourceOrigin
   field 20 metadata org.apache.tika.grpc.v2.DocumentMetadata
   field 21 extra repeated org.apache.tika.grpc.v2.MetadataField
+  field 40 extensions repeated org.apache.tika.grpc.v2.ExtensionResult
+  field 41 embedded repeated org.apache.tika.grpc.v2.EmbeddedDocument
 message org.apache.tika.grpc.v2.DocumentMetadata
   field 1 title string
   field 2 authors repeated string
@@ -41,6 +50,24 @@ message org.apache.tika.grpc.v2.DocumentMetadata
   field 10 created google.protobuf.Timestamp
   field 11 modified google.protobuf.Timestamp
   field 20 rights string
+message org.apache.tika.grpc.v2.EmbeddedDocument
+  field 1 path string
+  field 2 producer_id string
+  field 3 content_type string
+  field 4 origin org.apache.tika.grpc.v2.SourceOrigin
+  field 5 metadata org.apache.tika.grpc.v2.DocumentMetadata
+  field 6 extra repeated org.apache.tika.grpc.v2.MetadataField
+  field 7 status org.apache.tika.grpc.v2.ParseStatus.Status
+  field 8 errors repeated string
+message org.apache.tika.grpc.v2.ExtensionResult
+  field 1 producer_id string
+  field 2 status org.apache.tika.grpc.v2.ExtensionResult.Status
+  field 3 payload google.protobuf.Any
+  field 4 warnings repeated string
+  field 5 elapsed_ms int64
+  field 6 embedded_reported int64
+  field 7 embedded_kept int64
+  field 8 truncated bool
 message org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest
   field 1 fetcher_id string
   field 2 fetch_key string

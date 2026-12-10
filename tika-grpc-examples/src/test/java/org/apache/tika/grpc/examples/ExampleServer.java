@@ -47,13 +47,20 @@ final class ExampleServer implements AutoCloseable {
     }
 
     static ExampleServer start(Path workDir) throws Exception {
+        return start(workDir, null);
+    }
+
+    /**
+     * @param externalParsers the {@code grpc.externalParsers} array as JSON, or {@code null}
+     */
+    static ExampleServer start(Path workDir, String externalParsers) throws Exception {
         Path docs = Files.createDirectories(workDir.resolve("docs"));
         writeSamples(docs);
         Path config = workDir.resolve("tika-config.json");
         Files.writeString(config, String.format(Locale.ROOT, """
                 {
                   "metadata-list": { "typedValues": true },
-                  "grpc": { "parseBytesMaxContentBytes": %d },
+                  "grpc": { "parseBytesMaxContentBytes": %d%s },
                   "pipes": {
                     "javaPath": %s,
                     "numClients": 1,
@@ -67,6 +74,7 @@ final class ExampleServer implements AutoCloseable {
                 }
                 """,
                 PARSE_BYTES_LIMIT,
+                externalParsers == null ? "" : ", \"externalParsers\": " + externalParsers,
                 json(Paths.get(System.getProperty("java.home"), "bin", "java").toString()),
                 FETCHER_ID,
                 json(docs.toAbsolutePath().toString()),

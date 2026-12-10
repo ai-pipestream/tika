@@ -147,9 +147,13 @@ Use Tika's own key names for children where Tika has a parser for the format (a 
 adapter writes `warc:<header>` and `warc:http:<header>` like Tika's WARCParser), so
 the two producers' records read the same.
 
-The FastWARC adapter is a complete example. It lives outside Tika, at
-[ai-pipestream/tika#6](https://github.com/ai-pipestream/tika/pull/6), and needs
-fastwarc-grpc 1.1.0 or later.
+A small complete adapter that runs in every build is the outline example in
+`tika-grpc-examples` (`org.apache.tika.grpc.examples.adapter`): a toy parser service,
+its adapter and service file, and `ExternalParserExampleTest`, which runs a ParseBytes
+call through a real server with the parser up, stopped early and down.
+
+The FastWARC adapter is the real one: the `tika-grpc-adapter-fastwarc` module, outside
+the default build (`-Pfastwarc-adapter`). It needs fastwarc-grpc 1.1.0 or later.
 
 ## Not covered
 

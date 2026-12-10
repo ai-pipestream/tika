@@ -43,8 +43,9 @@ parser that fails never fails your request.
 
 1. Run fastwarc-grpc **1.1.0 or later** next to tika-grpc, for example on port
    50060. Earlier versions use different field numbers and fail every call.
-2. Put the FastWARC adapter jar on tika-grpc's classpath. The adapter is a separate
-   project: [ai-pipestream/tika#6](https://github.com/ai-pipestream/tika/pull/6).
+2. Put the FastWARC adapter jar on tika-grpc's classpath. It is the
+   `tika-grpc-adapter-fastwarc` module, outside the default build:
+   `./mvnw install -Pfastwarc-adapter -pl tika-grpc-adapter-fastwarc -am`.
    `java -jar tika-grpc.jar`, which the Docker image's `start-tika-grpc.sh` uses,
    only sees the classpath in the jar's manifest, so a jar copied next to it is not
    loaded. Start the server with `-cp` instead:

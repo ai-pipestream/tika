@@ -202,15 +202,17 @@ STANDARD with no exceptions, and every v2 change so far is additive on the wire.
 
 ## How the work lands
 
-| PR | Ticket | Adds | Depends on |
-|---|---|---|---|
-| apache #2961 | TIKA-4766 | v2 service, Document, mapper, buf CI | main |
-| new | TIKA-4795 | ParseBytes | #2961 |
-| new | TIKA-4771, TIKA-4951 | adapter SPI, `extensions`, `embedded`, composer | ParseBytes |
-| outside Tika | | FastWARC adapter, the working example ([ai-pipestream/tika#6](https://github.com/ai-pipestream/tika/pull/6)) | the SPI |
+Four layers, each built on the one before:
 
-TIKA-5001 steps 2 and 3 (#3440, #3441) touch the same server class. Fetcher lookup
-already goes through one method so a lease fits there.
+| Layer | Ticket | Adds | Built on |
+|---|---|---|---|
+| 1 | TIKA-4766 | v2 service, Document, mapper, buf CI, contract tests, `tika-grpc-examples` | main |
+| 2 | TIKA-4795 | ParseBytes | layer 1 |
+| 3 | TIKA-4771, TIKA-4951 | adapter SPI, `extensions`, `embedded`, composer, the outline adapter example | layer 2 |
+| 4 | TIKA-4951 | the FastWARC adapter, module `tika-grpc-adapter-fastwarc` (profile `fastwarc-adapter`) | layer 3 |
+
+Fetcher lookup goes through one method, which takes TIKA-5001's `Lease<Fetcher>` and
+releases it before it returns.
 
 ## Not yet
 

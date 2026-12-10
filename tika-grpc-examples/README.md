@@ -31,7 +31,8 @@ as `grpc-netty-shaded`. It does not need Tika on its class path.
 | `BidiStreamingExample` | Many documents over one stream; a failed document does not end it |
 | `ParseBytesExample` | Sending bytes the client holds, with no fetcher; what a crawler sends for a page it cut at its size limit |
 | `RetryingClientExample` with `RetryPolicy` | Which answers to retry: a busy or down server yes, a wrong request or a broken document no |
-| `Documents` | Helpers for reading `extra` by key and type, and a printable summary |
+| `Documents` | Helpers for reading `extra` by key and type, an external parser's slot and children, and a printable summary |
+| `adapter.OutlineServer`, `adapter.OutlineAdapter` | Server side: a toy external parser and the adapter that folds its reply into Tika's Document |
 
 ## Run them
 
@@ -104,3 +105,36 @@ checks it). It adds what only the caller knows to `origin`: the URIs it sent, th
 the SHA-256 of the bytes, and `truncated`. A truncated body that still parses comes back
 `STATUS_PARTIAL`, because a parser can recover cut bytes and silently lose what was
 stored past the cut, such as a PDF's document info.
+
+## An external parser adapter
+
+`org.apache.tika.grpc.examples.adapter` is the smallest complete adapter: a gRPC
+service that splits plain text into sections at `# ` lines (`OutlineServer`, standing
+in for a parser written in another language), its protos in `src/main/proto`, and
+`OutlineAdapter`, listed in
+`META-INF/services/org.apache.tika.grpc.adapter.ExternalParserAdapter`. Unlike the
+clients above, the adapter runs inside the tika-grpc server, which provides
+`tika-grpc-adapter-api`.
+
+```json
+"grpc": {
+  "externalParsers": [
+    { "producerId": "outline", "target": "localhost:50070", "plaintext": true,
+      "options": { "maxSections": 100 } }
+  ]
+}
+```
+
+A ParseBytes call for a text file then returns Tika's Document with:
+
+- one `extensions` slot, `outline`, that says whether the parser ran to the end
+  (`STATUS_OK`), stopped early (`STATUS_PARTIAL`, kept what it read) or failed
+  (`STATUS_FAILED`, nothing added);
+- one `embedded` child per section, `/section-1`, `/section-2`..., titled by heading;
+- `outline:words` and, when the parser read to the end, `outline:sections` in
+  `extra`, as integers because the adapter declares them as integer `Property`s.
+
+Tika's own fields and status are never changed by an adapter, and a parser that is
+down costs only its slot. `Documents.childrenComplete` is the check a consumer makes
+before it treats the child list as the whole container. `ExternalParserExampleTest`
+runs all of this against a real server.
