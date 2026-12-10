@@ -58,6 +58,7 @@
     <module>tika-grpc-api</module>
     <module>tika-grpc-mapper</module>
     <module>tika-grpc</module>
+    <module>tika-grpc-examples</module>
     <module>tika-app</module>
     <module>tika-server</module>
     <module>tika-integration-tests</module>
