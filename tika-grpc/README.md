@@ -10,6 +10,7 @@ requests through the configured fetchers.
     * Update
     * Delete
 * Fetch + Parse a given Fetch Item
+* Parse bytes sent with the request (ParseBytes, v2 only)
 
 > **Security note:** runtime fetcher/iterator management — mutations (Create/Update/Delete)
 > and reading stored configs back (Read), which may contain secrets — plus per-request parse
@@ -25,9 +26,9 @@ The server exposes two gRPC services on the same port:
 
 - **`tika.Tika` (v1)**: fetcher and iterator management, and FetchAndParse replies
   that return metadata as a `fields` map of strings.
-- **`org.apache.tika.grpc.v2.TikaV2Service` (experimental)**: FetchAndParse replies that
-  return a typed `org.apache.tika.grpc.v2.Document`. Fetchers are still managed
-  through v1.
+- **`org.apache.tika.grpc.v2.TikaV2Service` (experimental)**: FetchAndParse and
+  ParseBytes, which return a typed `org.apache.tika.grpc.v2.Document`. Fetchers are
+  still managed through v1.
 
 A `Document` holds:
 
@@ -100,6 +101,81 @@ Build the API and mapper with the rest of the reactor:
 ./mvnw clean test -pl tika-grpc-api,tika-grpc-mapper,tika-grpc
 ```
 
+## ParseBytes
+
+`TikaV2Service.ParseBytes` parses bytes that the caller sends in the request. Tika
+fetches nothing, so no fetcher has to be registered. The response carries the same
+`Document` that FetchAndParse returns.
+
+[docs/parse-bytes.md](docs/parse-bytes.md) explains why it exists, how the bytes reach
+the worker, and how memory is bounded.
+
+| Request field | Meaning |
+|---------------|---------|
+| `content` | The bytes to parse. Required, at most `parseBytesMaxContentBytes`. |
+| `resource_name` | File name, used as a hint for type detection and returned as `origin.filename`. |
+| `correlation_id` | Any string, returned as `Document.id` and `ParseBytesResponse.correlation_id`. |
+| `source_uri`, `effective_uri`, `base_uri` | URIs the caller records for the bytes, such as the requested URL, the URL after redirects and the base URL for relative links. Returned in `origin`; Tika does not use them. |
+| `truncated` | Set it when the bytes were cut short, for example at a crawler's size limit. Returned as `origin.truncated`. |
+| `parse_context_json` | Parse settings for this request, refused with `PERMISSION_DENIED` unless `allowPerRequestConfig` is on. |
+
+Content up to `pipes.maxInlineBytes` (10 MiB by default) goes to the worker JVM with
+the request. Larger content goes through a temporary file that the server deletes
+after the parse. ParseBytes and FetchAndParse share the same workers (see
+[Concurrency](#concurrency)).
+
+An empty `content` returns `INVALID_ARGUMENT`, and `content` above
+`parseBytesMaxContentBytes` returns `RESOURCE_EXHAUSTED`. A document the parser
+fails on still returns a `Document`, with the outcome in its `status`.
+
+At most `parseBytesMaxConcurrent` ParseBytes requests (twice `pipes.numClients` by
+default) are in progress at once, parsing or waiting for a worker. One more is refused
+at once with `RESOURCE_EXHAUSTED`, before its content is written to a temporary file,
+so a burst of large requests cannot pile up in heap or fill `java.io.tmpdir` while
+they wait.
+
+### Message size
+
+By default the server's inbound message limit is the ParseBytes content limit plus
+1 MiB for the request's other fields (257 MiB with the defaults), instead of gRPC's
+own 4 MiB default. Set it with `maxInboundMessageBytes` in the `grpc` section. To
+take 1 GiB WARCs, raise both limits, leaving the inbound one 1 MiB above the content:
+
+```json
+{
+  "grpc": {
+    "maxInboundMessageBytes": 1074790400,
+    "parseBytesMaxContentBytes": 1073741824
+  }
+}
+```
+
+The limit applies to every RPC on the server. gRPC holds each request in memory in
+full before Tika sees it, so each request in flight takes at least this much heap,
+and gRPC does not limit how many it reads at once; `parseBytesMaxConcurrent` only
+bounds how long ParseBytes holds them. The server logs a warning at startup when the
+maximum heap is below three times the limit.
+
+`parseBytesMaxContentBytes` (256 MiB by default, must be positive) limits the
+`content` field of ParseBytes; the default fits a web-crawl WARC of 100 MB or more.
+gRPC applies the inbound limit to the whole request first. When
+`maxInboundMessageBytes` is set at or below `parseBytesMaxContentBytes`, the server
+logs a warning at startup.
+
+The defaults, and what they cost:
+
+| Setting | Default | Cost |
+|---|---|---|
+| `parseBytesMaxContentBytes` | 256 MiB | the largest ParseBytes content |
+| `maxInboundMessageBytes` | content limit + 1 MiB (257 MiB) | heap per request gRPC is reading; about 3x this for one request |
+| `parseBytesMaxConcurrent` | 2 x `pipes.numClients` (8 when `numClients` is derived) | each admitted request holds its content in heap until its reply, and its spool file until its parse ends: up to 8 x 256 MiB = 2 GiB of each |
+
+At startup the server logs a warning when the maximum heap is below three times the
+inbound limit, or below `parseBytesMaxConcurrent` x `parseBytesMaxContentBytes`, and
+when the spool directory (under `java.io.tmpdir`) has less free space than that
+product. On a small host, lower `parseBytesMaxConcurrent` or
+`parseBytesMaxContentBytes` rather than the heap warnings' advice to raise the heap.
+
 ## Distribution and Maven Artifact
 
 **tika-grpc is designed to be run via Docker — it is not a standalone runnable artifact published to Maven Central.**
@@ -120,11 +196,11 @@ to avoid uploading hundreds of megabytes of native libraries and plugin bundles 
 
 ## Concurrency
 
-`fetchAndParse` runs on a pool of forked worker JVMs sized by `pipes.numClients`
-(when unset, derived from host cores, at most 4). A call that cannot get a
-worker within `pipes.maxWaitForClientMillis` (default 60s) returns the in-band
-status `CLIENT_UNAVAILABLE_WITHIN_MS`: the server is at capacity, not failing.
-With `pipes.useSharedServer: true` the workers share one JVM instead.
+FetchAndParse and ParseBytes run on a pool of forked worker JVMs sized by
+`pipes.numClients` (when unset, derived from host cores, at most 4). A call that
+cannot get a worker within `pipes.maxWaitForClientMillis` (default 60s) returns
+the in-band status `CLIENT_UNAVAILABLE_WITHIN_MS`, which means the server is at
+capacity. With `pipes.useSharedServer: true` the workers share one JVM instead.
 
 ## Quick Start - Development Mode
 

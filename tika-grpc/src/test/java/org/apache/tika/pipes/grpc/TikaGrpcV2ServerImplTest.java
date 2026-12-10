@@ -29,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.google.protobuf.ByteString;
 import io.grpc.Context;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
@@ -41,12 +42,15 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 
+import org.apache.tika.grpc.v2.Document;
 import org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest;
 import org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingResponse;
 import org.apache.tika.grpc.v2.FetchAndParseRequest;
 import org.apache.tika.grpc.v2.FetchAndParseResponse;
 import org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingRequest;
 import org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingResponse;
+import org.apache.tika.grpc.v2.ParseBytesRequest;
+import org.apache.tika.grpc.v2.ParseBytesResponse;
 import org.apache.tika.grpc.v2.ParseStatus;
 import org.apache.tika.grpc.v2.TikaV2ServiceGrpc;
 import org.apache.tika.metadata.HttpHeaders;
@@ -55,7 +59,7 @@ import org.apache.tika.parser.ParseContext;
 import org.apache.tika.pipes.api.PipesResult;
 
 /**
- * The v2 FetchAndParse error paths and cancellation, with a mocked
+ * The v2 FetchAndParse and ParseBytes error paths and cancellation, with a mocked
  * {@link TikaGrpcServerImpl}: no forked pipes worker.
  */
 class TikaGrpcV2ServerImplTest {
@@ -119,7 +123,7 @@ class TikaGrpcV2ServerImplTest {
     /** A parse that threw returns a failed Document that says why. */
     @Test
     void aFailedParseReturnsThePipesError() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenReturn(outcome("bad.pdf", "PARSE_EXCEPTION_NO_EMIT", null, STACK));
         Recording<FetchAndParseResponse> observer = new Recording<>();
 
@@ -135,7 +139,7 @@ class TikaGrpcV2ServerImplTest {
     /** A fetch failure carries the fetcher's message, as v1's error_message does. */
     @Test
     void aFetchFailureReturnsTheFetchersMessage() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenReturn(outcome("missing.txt", "FETCH_EXCEPTION", null,
                         "java.nio.file.NoSuchFileException: missing.txt"));
         Recording<FetchAndParseResponse> observer = new Recording<>();
@@ -149,7 +153,7 @@ class TikaGrpcV2ServerImplTest {
     /** A document with no text and no metadata is a clean success, without errors. */
     @Test
     void emptyOutputIsASuccessWithoutErrors() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenReturn(outcome("empty.txt", "EMPTY_OUTPUT", null, null));
         Recording<FetchAndParseResponse> observer = new Recording<>();
 
@@ -160,9 +164,28 @@ class TikaGrpcV2ServerImplTest {
         assertTrue(status.getErrorsList().isEmpty(), "errors=" + status.getErrorsList());
     }
 
+    /** ParseBytes reports the error of a failed parse too. */
+    @Test
+    void aFailedParseBytesReturnsThePipesError() throws Exception {
+        Mockito.when(v1.parseAdmitted(Mockito.any(), Mockito.anyLong(), Mockito.any(),
+                        Mockito.any(), Mockito.any(), Mockito.any()))
+                .thenReturn(new TikaGrpcServerImpl.ParseBytesOutcome(null,
+                        "PARSE_EXCEPTION_NO_EMIT", STACK, 4L));
+        Recording<ParseBytesResponse> observer = new Recording<>();
+
+        v2.parseBytes(ParseBytesRequest.newBuilder()
+                .setContent(ByteString.copyFromUtf8("%PDF-1.4 not really"))
+                .build(), observer);
+
+        assertEquals(1, observer.completions);
+        Document document = observer.replies.get(0).getDocument();
+        assertEquals(ParseStatus.Status.STATUS_FAILED, document.getStatus().getStatus());
+        assertEquals(List.of(STACK), document.getStatus().getErrorsList());
+    }
+
     @Test
     void anUnknownFetcherIsNotFound() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenThrow(new TikaGrpcServerImpl.FetcherNotFoundException("nope", null));
         Recording<FetchAndParseResponse> observer = new Recording<>();
 
@@ -175,16 +198,24 @@ class TikaGrpcV2ServerImplTest {
     /** An unexpected failure is INTERNAL, and its cause stays in the server log. */
     @Test
     void anUnexpectedFailureIsInternalWithoutTheCause() throws Exception {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenThrow(new RuntimeException("secret /var/lib/tika path"));
+        Mockito.when(v1.parseAdmitted(Mockito.any(), Mockito.anyLong(), Mockito.any(),
+                        Mockito.any(), Mockito.any(), Mockito.any()))
+                .thenThrow(new java.io.IOException("secret /var/lib/tika path"));
         Recording<FetchAndParseResponse> fetch = new Recording<>();
+        Recording<ParseBytesResponse> bytes = new Recording<>();
 
         v2.fetchAndParse(request("a"), fetch);
+        v2.parseBytes(ParseBytesRequest.newBuilder()
+                .setContent(ByteString.copyFromUtf8("x")).build(), bytes);
 
-        assertEquals(0, fetch.completions);
-        Status status = Status.fromThrowable(fetch.errors.get(0));
-        assertEquals(Status.Code.INTERNAL, status.getCode());
-        assertFalse(status.getDescription().contains("secret"), status.getDescription());
+        for (Recording<?> observer : List.of(fetch, bytes)) {
+            assertEquals(0, observer.completions);
+            Status status = Status.fromThrowable(observer.errors.get(0));
+            assertEquals(Status.Code.INTERNAL, status.getCode());
+            assertFalse(status.getDescription().contains("secret"), status.getDescription());
+        }
     }
 
     /**
@@ -193,9 +224,9 @@ class TikaGrpcV2ServerImplTest {
      */
     @Test
     void aBidiStreamIgnoresRequestsAfterAnError() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.eq("bad"), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.eq("bad"), Mockito.any(), Mockito.any()))
                 .thenThrow(new TikaGrpcServerImpl.FetcherNotFoundException("fs", null));
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.eq("good"), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.eq("good"), Mockito.any(), Mockito.any()))
                 .thenReturn(outcome("good", "PARSE_SUCCESS", html(), null));
         Recording<FetchAndParseBiDirectionalStreamingResponse> observer = new Recording<>();
 
@@ -219,7 +250,7 @@ class TikaGrpcV2ServerImplTest {
      */
     @Test
     void noFreeWorkerIsResourceExhausted() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenReturn(outcome("a", "CLIENT_UNAVAILABLE_WITHIN_MS", null, null));
         Recording<FetchAndParseResponse> observer = new Recording<>();
 
@@ -233,7 +264,7 @@ class TikaGrpcV2ServerImplTest {
 
     @Test
     void aPipesRuntimeThatFailedToStartIsUnavailable() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenReturn(outcome("a", "FAILED_TO_INITIALIZE", null, "boom"));
         Recording<FetchAndParseResponse> observer = new Recording<>();
 
@@ -247,7 +278,7 @@ class TikaGrpcV2ServerImplTest {
     /** The fork not finding the fetcher answers as the server's own check does. */
     @Test
     void aFetcherTheWorkerCannotFindIsNotFound() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenReturn(outcome("a", "FETCHER_NOT_FOUND", null, null));
         Recording<FetchAndParseResponse> observer = new Recording<>();
 
@@ -266,7 +297,7 @@ class TikaGrpcV2ServerImplTest {
                 "PAYLOAD_LIMIT_EXCEEDED", "FETCH_EXCEPTION", "PARSE_EXCEPTION_NO_EMIT")) {
             assertNull(TikaGrpcV2ServerImpl.serviceFailure(documentLevel), documentLevel);
         }
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenReturn(outcome("a", "TIMEOUT", null, null));
         Recording<FetchAndParseResponse> observer = new Recording<>();
 
@@ -288,7 +319,7 @@ class TikaGrpcV2ServerImplTest {
         CountDownLatch release = new CountDownLatch(1);
         CountDownLatch finished = new CountDownLatch(1);
         AtomicBoolean interrupted = new AtomicBoolean();
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenAnswer(invocation -> {
                     TikaGrpcServerImpl.Dispatch dispatch = invocation.getArgument(3);
                     if (!dispatch.starting()) {
@@ -384,7 +415,7 @@ class TikaGrpcV2ServerImplTest {
         CountDownLatch parsing = new CountDownLatch(1);
         CountDownLatch finished = new CountDownLatch(1);
         AtomicBoolean interrupted = new AtomicBoolean();
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenAnswer(invocation -> {
                     parsing.countDown();
                     try {
@@ -441,7 +472,7 @@ class TikaGrpcV2ServerImplTest {
     @Test
     void aBidiStreamAnswersEveryRequestOverGrpc() throws Exception {
         AtomicInteger calls = new AtomicInteger();
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenAnswer(invocation -> {
                     calls.incrementAndGet();
                     return outcome(invocation.getArgument(1), "PARSE_SUCCESS", html(), null);
@@ -494,7 +525,7 @@ class TikaGrpcV2ServerImplTest {
     /** A fetcher that exists but cannot be built is the server's fault: UNAVAILABLE. */
     @Test
     void aFetcherThatCannotBeLoadedIsUnavailable() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenThrow(new TikaGrpcServerImpl.FetcherUnavailableException("fs",
                         new java.io.IOException("secret store path")));
         Recording<FetchAndParseResponse> observer = new Recording<>();
@@ -508,7 +539,7 @@ class TikaGrpcV2ServerImplTest {
 
     @Test
     void aFetcherThatFailedToInitializeInTheWorkerIsUnavailable() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenReturn(outcome("a", "FETCHER_INITIALIZATION_EXCEPTION", null, "boom"));
         Recording<FetchAndParseResponse> observer = new Recording<>();
 
@@ -538,7 +569,7 @@ class TikaGrpcV2ServerImplTest {
 
     @Test
     void serverStreamingClosesWithTheSameStatusCodes() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenThrow(new TikaGrpcServerImpl.FetcherNotFoundException("fs", null));
         Recording<FetchAndParseServerSideStreamingResponse> observer = new Recording<>();
 
@@ -551,7 +582,7 @@ class TikaGrpcV2ServerImplTest {
 
     @Test
     void aBidiStreamClosesWithTheFailuresStatusCode() {
-        Mockito.when(v1.runFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
+        Mockito.when(v1.runPublicFetchAndParse(Mockito.any(), Mockito.any(), Mockito.any(), Mockito.any()))
                 .thenReturn(outcome("a", "CLIENT_UNAVAILABLE_WITHIN_MS", null, null));
         Recording<FetchAndParseBiDirectionalStreamingResponse> observer = new Recording<>();
 
