@@ -135,9 +135,9 @@ public final class DocumentBuilder {
                 // leave unconsumed; falls through to the tagged tail
             }
         }
-        String parserClass = primary.get(TikaCoreProperties.TIKA_PARSED_BY);
-        if (parserClass != null && !parserClass.isBlank()) {
-            origin.setParser(parserClass.trim());
+        String parserClass = lastNonBlank(primary.getValues(TikaCoreProperties.TIKA_PARSED_BY));
+        if (parserClass != null) {
+            origin.setParser(parserClass);
         }
         String sha256 = primary.get(SHA256_DIGEST_KEY);
         if (sha256 != null && !sha256.isBlank()) {
@@ -162,6 +162,22 @@ public final class DocumentBuilder {
         TRANSFORMERS.transform(primary, document, consumed);
 
         return document.build();
+    }
+
+    /**
+     * The parser that did the work: {@code tk:parsed-by} lists dispatchers such as
+     * {@code DefaultParser} before the parser they chose, so the last entry is the leaf.
+     */
+    private static String lastNonBlank(String[] values) {
+        if (values == null) {
+            return null;
+        }
+        for (int i = values.length - 1; i >= 0; i--) {
+            if (values[i] != null && !values[i].isBlank()) {
+                return values[i].trim();
+            }
+        }
+        return null;
     }
 
     /**

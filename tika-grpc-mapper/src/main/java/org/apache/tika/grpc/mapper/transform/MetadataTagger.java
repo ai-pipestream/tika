@@ -36,7 +36,7 @@ import org.apache.tika.grpc.v2.TimestampValues;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.metadata.Property;
 import org.apache.tika.serialization.MetadataValueTypes;
-import org.apache.tika.utils.DateUtils;
+import org.apache.tika.utils.TikaDates;
 
 /**
  * Builds the tagged metadata tail. A Tika metadata entry is an array of values under
@@ -112,10 +112,6 @@ public final class MetadataTagger {
             }
         }
     }
-
-    // The same date formats Metadata.getDate uses; DateUtils is not thread-safe, so
-    // access is synchronized exactly as tika-core does (see TIKA-495).
-    private static final DateUtils DATE_UTILS = new DateUtils();
 
     private MetadataTagger() {
     }
@@ -207,11 +203,11 @@ public final class MetadataTagger {
             case DATE: {
                 TimestampValues.Builder timestamps = TimestampValues.newBuilder();
                 for (String v : values) {
-                    Date date = parseDate(v);
-                    if (date == null) {
+                    Instant instant = parseDate(v);
+                    if (instant == null) {
                         return null;
                     }
-                    timestamps.addValues(toTimestamp(date));
+                    timestamps.addValues(toTimestamp(instant));
                 }
                 return MetadataValue.newBuilder().setTimestamps(timestamps).build();
             }
@@ -220,8 +216,15 @@ public final class MetadataTagger {
         }
     }
 
-    private static synchronized Date parseDate(String value) {
-        return DATE_UTILS.tryToParse(value);
+    /**
+     * The formats and full-precision rule {@code Metadata.getDate} uses; {@link TikaDates}
+     * is thread-safe, so parsing takes no lock.
+     */
+    static Instant parseDate(String value) {
+        return TikaDates.parse(value)
+                .filter(TikaDates.ParsedDate::isFullPrecision)
+                .map(TikaDates.ParsedDate::toInstant)
+                .orElse(null);
     }
 
     /**
@@ -237,7 +240,10 @@ public final class MetadataTagger {
     }
 
     static Timestamp toTimestamp(Date date) {
-        Instant i = date.toInstant();
+        return toTimestamp(date.toInstant());
+    }
+
+    static Timestamp toTimestamp(Instant i) {
         return Timestamp.newBuilder().setSeconds(i.getEpochSecond()).setNanos(i.getNano()).build();
     }
 }

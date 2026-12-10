@@ -52,6 +52,9 @@ message SourceOrigin {
   string filename = 1;
   // Unset when the size is not known; 0 is an empty source.
   optional int64 byte_size = 2;
+  // The parser that parsed the document: the last tk:parsed-by entry, so a
+  // dispatcher such as DefaultParser is never named here. ParseStatus.parsers_used
+  // has the full list.
   string parser = 3;
   // Hex-encoded SHA-256 of the source bytes, taken from the digest the parse pipeline
   // recorded (the tk:digest:SHA-256 metadata value). Empty when the pipeline has no

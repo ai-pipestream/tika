@@ -52,6 +52,8 @@ class DocumentBuilderTest extends ParseFixtureSupport {
         assertEquals("PARSE_SUCCESS", document.getStatus().getPipesStatus());
         assertEquals(42L, document.getStatus().getFetchParseTimeMs());
         assertFalse(document.getStatus().getParsersUsedList().isEmpty());
+        assertEquals("org.apache.tika.parser.pdf.PDFParser", document.getOrigin().getParser(),
+                "tk:parsed-by starts with DefaultParser; origin.parser must name the leaf");
     }
 
     @Test
@@ -183,7 +185,8 @@ class DocumentBuilderTest extends ParseFixtureSupport {
         Document document = DocumentBuilder.build(metadata, "d", "PARSE_SUCCESS", 1L);
         assertEquals(List.of("org.example.OuterParser", "org.example.InnerParser"),
                 document.getStatus().getParsersUsedList());
-        assertEquals("org.example.OuterParser", document.getOrigin().getParser());
+        assertEquals("org.example.InnerParser", document.getOrigin().getParser(),
+                "origin.parser is the parser that did the work, not the dispatcher");
         // parsed-by keys have a typed home now; they must not duplicate into the tail
         assertTrue(document.getExtraList().stream()
                 .noneMatch(f -> f.getKey().equals(TikaCoreProperties.TIKA_PARSED_BY.getName())));
