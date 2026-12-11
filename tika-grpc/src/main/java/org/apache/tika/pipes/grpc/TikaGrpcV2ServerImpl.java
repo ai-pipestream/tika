@@ -189,11 +189,15 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
         TikaGrpcServerImpl.ParseBytesPermit permit;
         try {
             permit = v1.admitParseBytes(request.getContent().size());
-        } catch (TikaGrpcServerImpl.ParseBytesTooLargeException
-                 | TikaGrpcServerImpl.ParseBytesBusyException e) {
+        } catch (TikaGrpcServerImpl.ParseBytesTooLargeException e) {
+            // no RetryInfo: the same bytes will be over the limit again
             responseObserver.onError(Status.RESOURCE_EXHAUSTED
                     .withDescription(e.getMessage())
                     .asRuntimeException());
+            return;
+        } catch (TikaGrpcServerImpl.ParseBytesBusyException e) {
+            responseObserver.onError(retryLater(Status.RESOURCE_EXHAUSTED
+                    .withDescription(e.getMessage())));
             return;
         }
         try (permit) {
@@ -221,9 +225,8 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
         } catch (TikaGrpcServerImpl.ParseBytesSpoolException e) {
             // The server's disk, not the request: a full or unwritable spool directory.
             LOG.warn("could not stage ParseBytes content", e.getCause());
-            responseObserver.onError(Status.RESOURCE_EXHAUSTED
-                    .withDescription(e.getMessage())
-                    .asRuntimeException());
+            responseObserver.onError(retryLater(Status.RESOURCE_EXHAUSTED
+                    .withDescription(e.getMessage())));
             return;
         } catch (IllegalArgumentException e) {
             responseObserver.onError(Status.INVALID_ARGUMENT
@@ -248,10 +251,9 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
         }
         Status failure = serviceFailure(parseBytesOutcome.status());
         if (failure != null) {
-            responseObserver.onError(failure
-                    .withDescription(serviceFailureDescription(parseBytesOutcome.status(),
-                            "ParseBytes content", null))
-                    .asRuntimeException());
+            responseObserver.onError(serviceFailureException(parseBytesOutcome.status(),
+                    failure.withDescription(serviceFailureDescription(
+                            parseBytesOutcome.status(), "ParseBytes content", null))));
             return;
         }
         Document.Builder document = DocumentBuilder.build(

@@ -126,14 +126,15 @@ after the parse. ParseBytes and FetchAndParse share the same workers (see
 [Concurrency](#concurrency)).
 
 An empty `content` returns `INVALID_ARGUMENT`, and `content` above
-`parseBytesMaxContentBytes` returns `RESOURCE_EXHAUSTED`. A document the parser
-fails on still returns a `Document`, with the outcome in its `status`.
+`parseBytesMaxContentBytes` returns `RESOURCE_EXHAUSTED` with no `RetryInfo`, since
+the same bytes will be refused again. A document the parser fails on still returns a
+`Document`, with the outcome in its `status`.
 
 At most `parseBytesMaxConcurrent` ParseBytes requests (twice `pipes.numClients` by
 default) are in progress at once, parsing or waiting for a worker. One more is refused
-at once with `RESOURCE_EXHAUSTED`, before its content is written to a temporary file,
-so a burst of large requests cannot pile up in heap or fill `java.io.tmpdir` while
-they wait.
+at once with `RESOURCE_EXHAUSTED` and a `google.rpc.RetryInfo`, before its content is
+written to a temporary file, so a burst of large requests cannot pile up in heap or
+fill `java.io.tmpdir` while they wait.
 
 ### Message size
 

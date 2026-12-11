@@ -311,6 +311,9 @@ class TikaGrpcV2ParseBytesUnitTest {
         Status status = Status.fromThrowable(observer.errors.get(0));
         assertEquals(Status.Code.RESOURCE_EXHAUSTED, status.getCode());
         assertFalse(status.getDescription().contains("No space"), status.getDescription());
+        // the server's disk, not the request: it may have room later
+        assertEquals(TikaGrpcV2ServerImpl.RETRY_DELAY,
+                TikaGrpcV2ServerImplTest.retryDelay(observer.errors.get(0)));
     }
 
     /**
@@ -509,6 +512,8 @@ class TikaGrpcV2ParseBytesUnitTest {
         assertEquals(0, observer.completions);
         assertEquals(Status.Code.RESOURCE_EXHAUSTED,
                 Status.fromThrowable(observer.errors.get(0)).getCode());
+        assertEquals(TikaGrpcV2ServerImpl.RETRY_DELAY,
+                TikaGrpcV2ServerImplTest.retryDelay(observer.errors.get(0)));
     }
 
     /** No free pipes worker is RESOURCE_EXHAUSTED for ParseBytes too, not a failed Document. */
@@ -524,6 +529,8 @@ class TikaGrpcV2ParseBytesUnitTest {
         assertTrue(observer.replies.isEmpty());
         assertEquals(Status.Code.RESOURCE_EXHAUSTED,
                 Status.fromThrowable(observer.errors.get(0)).getCode());
+        assertEquals(TikaGrpcV2ServerImpl.RETRY_DELAY,
+                TikaGrpcV2ServerImplTest.retryDelay(observer.errors.get(0)));
     }
 
     @Test
@@ -556,6 +563,8 @@ class TikaGrpcV2ParseBytesUnitTest {
         assertEquals(1, observer.errors.size(), "the call must end with one error");
         assertEquals(Status.Code.RESOURCE_EXHAUSTED,
                 Status.fromThrowable(observer.errors.get(0)).getCode());
+        assertNull(TikaGrpcV2ServerImplTest.retryDelay(observer.errors.get(0)),
+                "the same bytes will be over the limit again: no RetryInfo");
     }
 
     // The spool tests use a real TikaGrpcServerImpl. No forked pipes worker starts.
