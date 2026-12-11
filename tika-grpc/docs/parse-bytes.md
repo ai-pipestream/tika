@@ -64,9 +64,9 @@ bounded at each step.
 
 | Setting | Default | What it bounds |
 |---|---|---|
-| `parseBytesMaxContentBytes` | 256 MiB | the `content` field; over it is `RESOURCE_EXHAUSTED` |
+| `parseBytesMaxContentBytes` | 256 MiB | the `content` field; over it is `RESOURCE_EXHAUSTED` with no `RetryInfo` |
 | `maxInboundMessageBytes` | content limit + 1 MiB | the whole gRPC message, applied by gRPC before Tika sees it |
-| `parseBytesMaxConcurrent` | 2 x `pipes.numClients` | requests in progress; one more is `RESOURCE_EXHAUSTED` before its bytes are spooled |
+| `parseBytesMaxConcurrent` | 2 x `pipes.numClients` | requests in progress; one more is `RESOURCE_EXHAUSTED` with a `RetryInfo`, before its bytes are spooled |
 
 The 256 MiB default is there because web-crawl WARCs of 100 MB and more are normal.
 A request keeps its place under `parseBytesMaxConcurrent` until its reply is sent,
@@ -77,8 +77,14 @@ when the spool directory has less free space. On a small host, lower the concurr
 or the content limit.
 
 Empty content is `INVALID_ARGUMENT`. A spool write that fails (disk full) is
-`RESOURCE_EXHAUSTED`. Busy pool, startup failures and cancel behave as in v2
+`RESOURCE_EXHAUSTED` with a `RetryInfo`: the server's disk, not the request, so it may
+work later or on another server. Busy pool, startup failures and cancel behave as in v2
 FetchAndParse.
+
+The rule a client can rely on: `RESOURCE_EXHAUSTED` with a `google.rpc.RetryInfo` in
+the status details means the server was busy or short of a resource, so retry, no
+sooner than its delay. Without one it means this request is over a limit, ParseBytes'
+own or gRPC's inbound message limit, and will fail again.
 
 ## What ParseBytes adds because it holds the bytes
 

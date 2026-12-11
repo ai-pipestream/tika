@@ -250,10 +250,12 @@ class ExamplesTest {
                                 .setContent(ByteString.copyFrom(
                                         new byte[ExampleServer.PARSE_BYTES_LIMIT + 1]))
                                 .build()));
-        // the same code as a busy server, so the description is what says not to retry
+        // the same code as a busy server, but without a RetryInfo: do not retry
         assertEquals(Status.Code.RESOURCE_EXHAUSTED, tooBig.getStatus().getCode());
         assertTrue(tooBig.getStatus().getDescription().contains("limit"),
                 tooBig.getStatus().getDescription());
+        assertTrue(RetryPolicy.retryDelay(tooBig).isEmpty());
+        assertEquals(RetryPolicy.Decision.GIVE_UP, RetryPolicy.decide(tooBig));
     }
 
     @Test

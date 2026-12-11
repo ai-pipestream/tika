@@ -72,10 +72,14 @@ goes in the gRPC status.
 | Parsed | OK, `STATUS_SUCCESS` (pipes `PARSE_SUCCESS`, `EMPTY_OUTPUT`, ...) |
 | Parsed with an exception, or hit the timeout part way | OK, `STATUS_PARTIAL` |
 | Fetch failed, parse threw, worker timed out, ran out of memory or crashed on it | OK, `STATUS_FAILED`, reason in `errors` |
-| No worker free within `pipes.maxWaitForClientMillis` | `RESOURCE_EXHAUSTED` |
+| No worker free within `pipes.maxWaitForClientMillis` | `RESOURCE_EXHAUSTED` with a `google.rpc.RetryInfo` (1 s) |
 | Pipes runtime or fetcher failed to start | `UNAVAILABLE` |
 | Unknown fetcher | `NOT_FOUND` |
 | Anything unexpected | `INTERNAL`, cause in the server log only |
+
+A busy server's `RESOURCE_EXHAUSTED` carries a `google.rpc.RetryInfo` in the status
+details: retry, no sooner than its delay. `RESOURCE_EXHAUSTED` without one means the
+request is over a limit and will fail again, as gRPC's own inbound message limit does.
 
 A timeout, OOM or crash stays a `STATUS_FAILED` Document because sending the same
 bytes again would most likely do the same thing; it is not a server error worth

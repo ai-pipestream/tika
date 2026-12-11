@@ -16,7 +16,14 @@
  */
 package org.apache.tika.grpc.examples;
 
+import java.time.Duration;
+import java.util.Optional;
+
+import com.google.protobuf.Any;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.rpc.RetryInfo;
 import io.grpc.Status;
+import io.grpc.protobuf.StatusProto;
 
 import org.apache.tika.grpc.v2.Document;
 
@@ -24,9 +31,12 @@ import org.apache.tika.grpc.v2.Document;
  * How a client should treat each v2 answer. The service keeps two kinds of failure apart:
  * a fact about the server is a gRPC status, a fact about the document is in the Document.
  * <ul>
- *   <li>{@code RESOURCE_EXHAUSTED} (no worker free) and {@code UNAVAILABLE} (the pipes
- *   runtime, a fetcher or the server is down): retry with backoff, here or on another
- *   server.</li>
+ *   <li>{@code RESOURCE_EXHAUSTED} with a {@code google.rpc.RetryInfo} (no worker or
+ *   ParseBytes place free): retry, no sooner than the delay it gives. Without one it means the
+ *   request is over a limit, such as ParseBytes content over the server's maximum: do not
+ *   retry, it will fail again.</li>
+ *   <li>{@code UNAVAILABLE} (the pipes runtime, a fetcher or the server is down): retry with
+ *   backoff, here or on another server.</li>
  *   <li>{@code DEADLINE_EXCEEDED}: the client gave up waiting; retrying is safe, because a
  *   parse has no side effects, but give the next try a longer deadline.</li>
  *   <li>{@code NOT_FOUND}, {@code INVALID_ARGUMENT}, {@code PERMISSION_DENIED}: the request is
@@ -59,10 +69,36 @@ public final class RetryPolicy {
         };
     }
 
-    public static Decision decide(Status status) {
-        return switch (status.getCode()) {
-            case RESOURCE_EXHAUSTED, UNAVAILABLE, DEADLINE_EXCEEDED -> Decision.RETRY;
+    /** For a call that failed with a gRPC status. */
+    public static Decision decide(Throwable failure) {
+        return switch (Status.fromThrowable(failure).getCode()) {
+            case RESOURCE_EXHAUSTED ->
+                    retryDelay(failure).isPresent() ? Decision.RETRY : Decision.GIVE_UP;
+            case UNAVAILABLE, DEADLINE_EXCEEDED -> Decision.RETRY;
             default -> Decision.GIVE_UP;
         };
+    }
+
+    /**
+     * The wait the server asked for with a {@code google.rpc.RetryInfo} in the status
+     * details, if it sent one.
+     */
+    public static Optional<Duration> retryDelay(Throwable failure) {
+        com.google.rpc.Status details = StatusProto.fromThrowable(failure);
+        if (details == null) {
+            return Optional.empty();
+        }
+        for (Any detail : details.getDetailsList()) {
+            if (detail.is(RetryInfo.class)) {
+                try {
+                    com.google.protobuf.Duration delay =
+                            detail.unpack(RetryInfo.class).getRetryDelay();
+                    return Optional.of(Duration.ofSeconds(delay.getSeconds(), delay.getNanos()));
+                } catch (InvalidProtocolBufferException e) {
+                    return Optional.empty();
+                }
+            }
+        }
+        return Optional.empty();
     }
 }

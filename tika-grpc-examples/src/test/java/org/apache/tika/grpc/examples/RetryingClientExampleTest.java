@@ -27,11 +27,15 @@ import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+import com.google.protobuf.Any;
+import com.google.rpc.RetryInfo;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.protobuf.StatusProto;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -61,18 +65,34 @@ class RetryingClientExampleTest {
         }
     }
 
-    /** Answers each call with the next scripted status, or a Document when it is OK. */
-    private void serve(Status... answers) throws Exception {
-        Deque<Status> script = new ArrayDeque<>(List.of(answers));
+    /** What a busy tika-grpc server answers: RESOURCE_EXHAUSTED with a RetryInfo. */
+    private static StatusRuntimeException busy(Duration retryDelay) {
+        return StatusProto.toStatusRuntimeException(com.google.rpc.Status.newBuilder()
+                .setCode(Status.Code.RESOURCE_EXHAUSTED.value())
+                .setMessage("no pipes worker became free")
+                .addDetails(Any.pack(RetryInfo.newBuilder()
+                        .setRetryDelay(com.google.protobuf.Duration.newBuilder()
+                                .setSeconds(retryDelay.getSeconds())
+                                .setNanos(retryDelay.getNano()))
+                        .build()))
+                .build());
+    }
+
+    private static StatusRuntimeException plain(Status.Code code) {
+        return code.toStatus().withDescription("scripted").asRuntimeException();
+    }
+
+    /** Answers each call with the next scripted failure, or a Document when none is left. */
+    private void serve(StatusRuntimeException... answers) throws Exception {
+        Deque<StatusRuntimeException> script = new ArrayDeque<>(List.of(answers));
         String name = InProcessServerBuilder.generateName();
         server = InProcessServerBuilder.forName(name).directExecutor()
                 .addService(new TikaV2ServiceGrpc.TikaV2ServiceImplBase() {
                     @Override
                     public void fetchAndParse(FetchAndParseRequest request,
                                               StreamObserver<FetchAndParseResponse> response) {
-                        Status next = script.isEmpty() ? Status.OK : script.poll();
-                        if (!next.isOk()) {
-                            response.onError(next.withDescription("scripted").asRuntimeException());
+                        if (!script.isEmpty()) {
+                            response.onError(script.poll());
                             return;
                         }
                         response.onNext(FetchAndParseResponse.newBuilder()
@@ -90,7 +110,8 @@ class RetryingClientExampleTest {
 
     @Test
     void retriesABusyOrDownServerWithGrowingBackoff() throws Exception {
-        serve(Status.RESOURCE_EXHAUSTED, Status.UNAVAILABLE, Status.RESOURCE_EXHAUSTED);
+        serve(busy(Duration.ofMillis(300)), plain(Status.Code.UNAVAILABLE),
+                busy(Duration.ofMillis(300)));
         List<Duration> sleeps = new ArrayList<>();
 
         RetryingClientExample.Outcome outcome = RetryingClientExample.fetchAndParse(channel,
@@ -98,13 +119,34 @@ class RetryingClientExampleTest {
 
         assertTrue(outcome.accepted());
         assertEquals(4, outcome.attempts());
-        assertEquals(List.of(Duration.ofMillis(100), Duration.ofMillis(200),
+        // the server's 300 ms beats the first backoff of 100 ms; later the backoff (400 ms)
+        // is longer, and the client never waits less than either
+        assertEquals(List.of(Duration.ofMillis(300), Duration.ofMillis(200),
                 Duration.ofMillis(400)), sleeps);
+    }
+
+    /**
+     * RESOURCE_EXHAUSTED without a RetryInfo is a request over a limit (ParseBytes content
+     * too big, say), not a busy server: retrying sends the same request to the same limit.
+     */
+    @Test
+    void doesNotRetryResourceExhaustedWithoutRetryInfo() throws Exception {
+        serve(plain(Status.Code.RESOURCE_EXHAUSTED));
+        List<Duration> sleeps = new ArrayList<>();
+
+        RetryingClientExample.Outcome outcome = RetryingClientExample.fetchAndParse(channel,
+                "fs", "a.pdf", 5, Duration.ofMillis(10), sleeps::add);
+
+        assertNull(outcome.document());
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED, outcome.status().getCode());
+        assertEquals(1, outcome.attempts());
+        assertEquals(List.of(), sleeps);
     }
 
     @Test
     void givesUpAfterMaxAttempts() throws Exception {
-        serve(Status.UNAVAILABLE, Status.UNAVAILABLE, Status.UNAVAILABLE);
+        serve(plain(Status.Code.UNAVAILABLE), plain(Status.Code.UNAVAILABLE),
+                plain(Status.Code.UNAVAILABLE));
         List<Duration> sleeps = new ArrayList<>();
 
         RetryingClientExample.Outcome outcome = RetryingClientExample.fetchAndParse(channel,
@@ -120,7 +162,7 @@ class RetryingClientExampleTest {
     @EnumSource(value = Status.Code.class, names = {"NOT_FOUND", "INVALID_ARGUMENT",
             "PERMISSION_DENIED", "INTERNAL", "UNIMPLEMENTED"})
     void neverRetriesAnAnswerARetryCannotChange(Status.Code code) throws Exception {
-        serve(code.toStatus());
+        serve(plain(code));
         List<Duration> sleeps = new ArrayList<>();
 
         RetryingClientExample.Outcome outcome = RetryingClientExample.fetchAndParse(channel,
@@ -139,7 +181,17 @@ class RetryingClientExampleTest {
                 ParseStatus.Status.STATUS_FAILED)));
         assertEquals(RetryPolicy.Decision.GIVE_UP, RetryPolicy.decide(document(
                 ParseStatus.Status.STATUS_UNSPECIFIED)));
-        assertEquals(RetryPolicy.Decision.RETRY, RetryPolicy.decide(Status.DEADLINE_EXCEEDED));
+        assertEquals(RetryPolicy.Decision.RETRY,
+                RetryPolicy.decide(Status.DEADLINE_EXCEEDED.asRuntimeException()));
+    }
+
+    @Test
+    void retryDelayIsReadFromTheStatusDetails() {
+        assertEquals(Duration.ofMillis(1500),
+                RetryPolicy.retryDelay(busy(Duration.ofMillis(1500))).orElseThrow());
+        assertTrue(RetryPolicy.retryDelay(plain(Status.Code.RESOURCE_EXHAUSTED)).isEmpty());
+        assertTrue(RetryPolicy.retryDelay(new IllegalStateException("not a gRPC failure"))
+                .isEmpty());
     }
 
     private static Document document(ParseStatus.Status status) {
