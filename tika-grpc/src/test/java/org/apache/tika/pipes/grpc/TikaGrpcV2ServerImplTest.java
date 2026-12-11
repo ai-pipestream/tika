@@ -21,6 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -29,13 +30,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.rpc.RetryInfo;
 import io.grpc.Context;
 import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.Status;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.protobuf.StatusProto;
 import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -86,6 +91,26 @@ class TikaGrpcV2ServerImplTest {
         for (AutoCloseable closeable : closeables) {
             closeable.close();
         }
+    }
+
+    /** The delay of the {@code google.rpc.RetryInfo} a failure carries, or {@code null}. */
+    static Duration retryDelay(Throwable failure) {
+        com.google.rpc.Status details = StatusProto.fromThrowable(failure);
+        if (details == null) {
+            return null;
+        }
+        for (Any detail : details.getDetailsList()) {
+            if (detail.is(RetryInfo.class)) {
+                try {
+                    com.google.protobuf.Duration delay =
+                            detail.unpack(RetryInfo.class).getRetryDelay();
+                    return Duration.ofSeconds(delay.getSeconds(), delay.getNanos());
+                } catch (InvalidProtocolBufferException e) {
+                    throw new AssertionError(e);
+                }
+            }
+        }
+        return null;
     }
 
     static final class Recording<T> implements StreamObserver<T> {
@@ -246,7 +271,7 @@ class TikaGrpcV2ServerImplTest {
     /**
      * Pool exhaustion is the server's problem, not the document's: the call closes with
      * RESOURCE_EXHAUSTED, which retry policies keyed on status codes act on, not OK with a
-     * failed Document.
+     * failed Document, and its RetryInfo says that a retry can succeed.
      */
     @Test
     void noFreeWorkerIsResourceExhausted() {
@@ -258,8 +283,11 @@ class TikaGrpcV2ServerImplTest {
 
         assertTrue(observer.replies.isEmpty());
         assertEquals(0, observer.completions);
-        assertEquals(Status.Code.RESOURCE_EXHAUSTED,
-                Status.fromThrowable(observer.errors.get(0)).getCode());
+        Status status = Status.fromThrowable(observer.errors.get(0));
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED, status.getCode());
+        assertTrue(status.getDescription().contains("no pipes worker became free"),
+                status.getDescription());
+        assertEquals(TikaGrpcV2ServerImpl.RETRY_DELAY, retryDelay(observer.errors.get(0)));
     }
 
     @Test
@@ -592,6 +620,7 @@ class TikaGrpcV2ServerImplTest {
 
         assertEquals(Status.Code.RESOURCE_EXHAUSTED,
                 Status.fromThrowable(observer.errors.get(0)).getCode());
+        assertEquals(TikaGrpcV2ServerImpl.RETRY_DELAY, retryDelay(observer.errors.get(0)));
     }
 
     /** An interrupt from outside the call (a shutdown) does not leak into the next call. */
