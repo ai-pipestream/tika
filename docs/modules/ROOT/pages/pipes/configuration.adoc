@@ -259,6 +259,24 @@ These settings control how parsed results are batched before sending to emitters
 |Only used when `type` is `DYNAMIC`. Extracts larger than this are emitted directly from the forked PipesServer; smaller ones are passed back to the parent. Setting `thresholdBytes` with type `EMIT_ALL` or `PASSBACK_ALL` is a config error.
 |===
 
+=== Leaving the extracted text out of a passed-back result
+
+With `PASSBACK_ALL`, `omit-content-config` in `parse-context` makes the forked PipesServer remove the extracted text (`tk:content`) from every entry of a result before it passes the result back. The metadata filters and text inference run on the text first. A parent that emits the passed-back results emits them without the text. The option is ignored under `DYNAMIC` and `EMIT_ALL`. tika-grpc sets it for `ParseBytes`.
+
+[source,json]
+----
+{
+  "pipes": {
+    "emitStrategy": {
+      "type": "PASSBACK_ALL"
+    }
+  },
+  "parse-context": {
+    "omit-content-config": {}
+  }
+}
+----
+
 == Distributed Config Store
 
 For multi-host pipelines (e.g., shared-server clusters) you can store fetcher/emitter configuration in a distributed backend instead of memory. Most users should leave the defaults.

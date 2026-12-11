@@ -47,7 +47,9 @@ Release 4.4.0 - ???
      by default), maxInboundMessageBytes (by default the content limit plus
      1 MiB) and parseBytesMaxConcurrent (twice
      pipes.numClients by default; a request over it gets RESOURCE_EXHAUSTED before
-     its content is staged) (TIKA-4795).
+     its content is staged). The worker leaves the extracted text out of its
+     reply to ParseBytes. The new parse-context option omit-content-config does
+     the same for any request under PASSBACK_ALL (TIKA-4795).
 
    * tika-grpc v2: a busy pool, a pipes runtime or fetcher that failed to start, and
      an unknown fetcher close the call with RESOURCE_EXHAUSTED, UNAVAILABLE or
