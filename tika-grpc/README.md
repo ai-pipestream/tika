@@ -68,9 +68,10 @@ The contract is held by tests, so a change to it is deliberate:
   says why. That includes a worker that timed out, ran out of memory or crashed on it:
   sending the same bytes again would most likely do the same.
 - **A server that cannot take the request answers with a gRPC status**, so retry
-  policies keyed on status codes work: `RESOURCE_EXHAUSTED` when no pipes worker became
-  free within `pipes.maxWaitForClientMillis`, `UNAVAILABLE` when the pipes runtime or a
-  fetcher failed to start, `NOT_FOUND` for an unknown fetcher.
+  policies keyed on status codes work: `RESOURCE_EXHAUSTED` with a `google.rpc.RetryInfo`
+  when no pipes worker became free within `pipes.maxWaitForClientMillis` (without one,
+  `RESOURCE_EXHAUSTED` means a limit and is not worth retrying), `UNAVAILABLE` when the
+  pipes runtime or a fetcher failed to start, `NOT_FOUND` for an unknown fetcher.
 - **Errors carry one line by default.** `ParseStatus.errors` holds the exception and its
   message, cut to 1024 characters, not the server's stack trace. Set
   `parse-context.exception-reporting` in the tika-config to choose the detail yourself;

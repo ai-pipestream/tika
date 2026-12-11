@@ -77,7 +77,8 @@ A fact about the server is a gRPC status; a fact about the document is in the Do
 
 | Answer | Meaning | What `RetryPolicy` does |
 |---|---|---|
-| `RESOURCE_EXHAUSTED` | every worker stayed busy for `pipes.maxWaitForClientMillis` | retry with backoff |
+| `RESOURCE_EXHAUSTED` with a `google.rpc.RetryInfo` | every worker stayed busy for `pipes.maxWaitForClientMillis` | retry, no sooner than the RetryInfo delay |
+| `RESOURCE_EXHAUSTED` without one | the request is over a limit | give up; it will fail again |
 | `UNAVAILABLE` | the pipes runtime or a fetcher could not start, or the server is stopping | retry with backoff |
 | `DEADLINE_EXCEEDED` | the client stopped waiting | retry, with a longer deadline |
 | `NOT_FOUND`, `INVALID_ARGUMENT`, `PERMISSION_DENIED` | the request is wrong | give up |

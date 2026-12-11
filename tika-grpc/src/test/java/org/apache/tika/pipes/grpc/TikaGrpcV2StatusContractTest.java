@@ -155,6 +155,10 @@ class TikaGrpcV2StatusContractTest {
             assertEquals(code, status.getCode(), pipesStatus.name());
             assertFalse(status.getDescription() == null || status.getDescription().isBlank(),
                     pipesStatus + " must say why in the status description");
+            // only a busy server says when to retry; any other failure will happen again
+            assertEquals(pipesStatus == CLIENT_UNAVAILABLE_WITHIN_MS,
+                    TikaGrpcV2ServerImplTest.retryDelay(observer.errors.get(0)) != null,
+                    pipesStatus + ": RetryInfo");
         } else {
             assertEquals(0, observer.errors.size(), pipesStatus + ": " + observer.errors);
             assertEquals(1, observer.replies.size(), pipesStatus.name());
