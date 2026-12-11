@@ -25,6 +25,8 @@ import com.google.protobuf.Timestamp;
 
 import org.apache.tika.grpc.v2.Document;
 import org.apache.tika.grpc.v2.DocumentMetadata;
+import org.apache.tika.grpc.v2.EmbeddedDocument;
+import org.apache.tika.grpc.v2.ExtensionResult;
 import org.apache.tika.grpc.v2.MetadataField;
 import org.apache.tika.grpc.v2.MetadataValue;
 import org.apache.tika.grpc.v2.ParseStatus;
@@ -102,6 +104,40 @@ public final class Documents {
                 || status == ParseStatus.Status.STATUS_PARTIAL;
     }
 
+    /** The result slot of an external parser, present when it was called for this Document. */
+    public static Optional<ExtensionResult> extension(Document document, String producerId) {
+        for (ExtensionResult result : document.getExtensionsList()) {
+            if (result.getProducerId().equals(producerId)) {
+                return Optional.of(result);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** The child documents {@code producerId} added, in its order. */
+    public static List<EmbeddedDocument> embedded(Document document, String producerId) {
+        List<EmbeddedDocument> children = new ArrayList<>();
+        for (EmbeddedDocument child : document.getEmbeddedList()) {
+            if (child.getProducerId().equals(producerId)) {
+                children.add(child);
+            }
+        }
+        return children;
+    }
+
+    /**
+     * True when {@code producerId}'s children are the whole list: it was called, read to the
+     * end, and no limit cut what it returned. Check this before treating a record that is not
+     * in the list as one the container does not have.
+     */
+    public static boolean childrenComplete(Document document, String producerId) {
+        return extension(document, producerId)
+                .filter(r -> r.getStatus() == ExtensionResult.Status.STATUS_OK
+                        || r.getStatus() == ExtensionResult.Status.STATUS_EMPTY)
+                .filter(r -> !r.getTruncated())
+                .isPresent();
+    }
+
     /** A few lines that show what a Document holds. */
     public static String describe(Document document) {
         StringBuilder sb = new StringBuilder();
@@ -138,6 +174,24 @@ public final class Documents {
         for (MetadataField field : document.getExtraList()) {
             sb.append("  ").append(field.getKey()).append(" (").append(typeOf(field.getValue()))
                     .append(") = ").append(asStrings(field.getValue())).append('\n');
+        }
+        for (ExtensionResult result : document.getExtensionsList()) {
+            sb.append("extension:    ").append(result.getProducerId()).append(' ')
+                    .append(result.getStatus()).append(", kept ")
+                    .append(result.getEmbeddedKept()).append(" of ")
+                    .append(result.getEmbeddedReported()).append(" children")
+                    .append(result.getTruncated() ? " (truncated)" : "").append('\n');
+            for (String warning : result.getWarningsList()) {
+                sb.append("  warning: ").append(warning).append('\n');
+            }
+        }
+        for (EmbeddedDocument child : document.getEmbeddedList()) {
+            sb.append("embedded:     ").append(child.getProducerId()).append(' ')
+                    .append(child.getPath());
+            if (!child.getMetadata().getTitle().isEmpty()) {
+                sb.append(" \"").append(child.getMetadata().getTitle()).append('"');
+            }
+            sb.append('\n');
         }
         return sb.toString();
     }
