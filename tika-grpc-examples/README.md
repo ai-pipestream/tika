@@ -1,0 +1,93 @@
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.  See the NOTICE file distributed with
+  this work for additional information regarding copyright ownership.
+  The ASF licenses this file to You under the Apache License, Version 2.0
+  (the "License"); you may not use this file except in compliance with
+  the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+
+# tika-grpc examples
+
+Small, runnable clients for the experimental `TikaV2Service`. Each one is a `main` you
+can run against a tika-grpc server, and `ExamplesTest` runs every one of them against a
+real server with a forked worker in each build, so they keep working as the service
+changes.
+
+A v2 client needs only `tika-grpc-api` (the protos and stubs) and a gRPC transport such
+as `grpc-netty-shaded`. It does not need Tika on its class path.
+
+| Example | Shows |
+|---|---|
+| `FetchAndParseExample` | One unary call with a deadline; reading the typed Document |
+| `BidiStreamingExample` | Many documents over one stream; a failed document does not end it |
+| `RetryingClientExample` with `RetryPolicy` | Which answers to retry: a busy or down server yes, a wrong request or a broken document no |
+| `Documents` | Helpers for reading `extra` by key and type, and a printable summary |
+
+## Run them
+
+Start a server with a file-system fetcher named `docs`:
+
+```json
+{
+  "metadata-list": { "typedValues": true },
+  "fetchers": {
+    "docs": { "file-system-fetcher": { "basePath": "<docs-dir>" } }
+  },
+  "plugin-roots": "<plugins-dir>"
+}
+```
+
+```bash
+java -jar tika-grpc.jar -c tika-config.json -p 50052
+```
+
+Then, after `./mvnw install -Pfast -pl tika-grpc-api -am` once, from this module:
+
+```bash
+../mvnw -q compile exec:java -Dexec.mainClass=org.apache.tika.grpc.examples.FetchAndParseExample \
+  -Dexec.args="localhost:50052 docs report.html"
+```
+
+`FetchAndParseExample` prints something like:
+
+```
+id:           report.html
+status:       STATUS_SUCCESS (pipes PARSE_SUCCESS)
+content type: text/html; charset=UTF-8
+parser:       org.apache.tika.parser.html.JSoupParser
+title:        Quarterly Report
+authors:      Jane Doe
+extra:        14 keys
+  tk:embedded-depth (integers) = [0]
+  ...
+```
+
+## What the answers mean
+
+A fact about the server is a gRPC status; a fact about the document is in the Document.
+
+| Answer | Meaning | What `RetryPolicy` does |
+|---|---|---|
+| `RESOURCE_EXHAUSTED` with a `google.rpc.RetryInfo` | every worker stayed busy for `pipes.maxWaitForClientMillis` | retry, no sooner than the RetryInfo delay |
+| `RESOURCE_EXHAUSTED` without one | the request is over a limit | give up; it will fail again |
+| `UNAVAILABLE` | the pipes runtime or a fetcher could not start, or the server is stopping | retry with backoff |
+| `DEADLINE_EXCEEDED` | the client stopped waiting | retry, with a longer deadline |
+| `NOT_FOUND`, `INVALID_ARGUMENT`, `PERMISSION_DENIED` | the request is wrong | give up |
+| Document `STATUS_SUCCESS` | parsed | accept |
+| Document `STATUS_PARTIAL` | parsed, something lost; `status.errors` says what | accept |
+| Document `STATUS_FAILED` | this document could not be fetched or parsed | give up; the same bytes will fail again |
+
+`metadata-list.typedValues` lets the worker report the types of keys that only a parser
+module declares (`csv:num-rows`, say). Without it those keys arrive as strings.
+
+Replies can be larger than gRPC's 4 MiB default for what a client accepts, since a
+Document carries every metadata key; `Channels.plaintext` raises the limit to 64 MiB.
