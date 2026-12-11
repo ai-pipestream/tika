@@ -19,13 +19,18 @@ package org.apache.tika.pipes.grpc;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 
+import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
+import com.google.rpc.RetryInfo;
 import io.grpc.Context;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
+import io.grpc.protobuf.StatusProto;
 import io.grpc.stub.ServerCallStreamObserver;
 import io.grpc.stub.StreamObserver;
 import org.apache.commons.lang3.StringUtils;
@@ -67,7 +72,8 @@ import org.apache.tika.parser.ParseContext;
  * When the server could not take the request at all (no worker free, the pipes runtime
  * failed to start, a fetcher that failed to initialize) the call is closed with a gRPC
  * status instead, so retry policies keyed on status codes see it: see
- * {@link #serviceFailure(String)}.
+ * {@link #serviceFailure(String)}. A busy server's {@code RESOURCE_EXHAUSTED} carries a
+ * {@code google.rpc.RetryInfo}; one without it will fail again.
  */
 class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
 
@@ -419,10 +425,9 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
         }
         Status failure = serviceFailure(outcome.status());
         if (failure != null) {
-            responseObserver.onError(failure
+            responseObserver.onError(serviceFailureException(outcome.status(), failure
                     .withDescription(serviceFailureDescription(outcome.status(),
-                            request.fetchKey(), request.fetcherId()))
-                    .asRuntimeException());
+                            request.fetchKey(), request.fetcherId()))));
             return false;
         }
         responseObserver.onNext(response.apply(outcome.fetchKey(), DocumentBuilder.build(
@@ -463,8 +468,8 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
      * {@code PipesResult.RESULT_STATUS} constants.
      * <ul>
      *   <li>{@code CLIENT_UNAVAILABLE_WITHIN_MS}: every worker stayed busy for
-     *   {@code pipes.maxWaitForClientMillis}. {@code RESOURCE_EXHAUSTED}; retry later or
-     *   elsewhere.</li>
+     *   {@code pipes.maxWaitForClientMillis}. {@code RESOURCE_EXHAUSTED} with a
+     *   {@code RetryInfo}: retry later or elsewhere.</li>
      *   <li>{@code FAILED_TO_INITIALIZE}, {@code FETCHER_INITIALIZATION_EXCEPTION},
      *   {@code EMITTER_INITIALIZATION_EXCEPTION}: the pipes runtime or a component could not
      *   start. {@code UNAVAILABLE}.</li>
@@ -489,6 +494,39 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
                     Status.NOT_FOUND;
             default -> null;
         };
+    }
+
+    /**
+     * How long a busy answer tells the client to wait before it retries. The server cannot
+     * know when a worker frees up; a second spaces retries out without making a short wait
+     * long, and the client adds its own backoff on top.
+     */
+    static final Duration RETRY_DELAY = Duration.ofSeconds(1);
+
+    /**
+     * The exception that closes a call for a {@link #serviceFailure(String)} status: with a
+     * {@code RetryInfo} when the server was only busy.
+     */
+    static StatusRuntimeException serviceFailureException(String pipesStatus, Status status) {
+        return "CLIENT_UNAVAILABLE_WITHIN_MS".equals(pipesStatus)
+                ? retryLater(status) : status.asRuntimeException();
+    }
+
+    /**
+     * {@code status} with a {@code google.rpc.RetryInfo} of {@link #RETRY_DELAY}: the server is
+     * busy and the same request can succeed later. {@code RESOURCE_EXHAUSTED} without one
+     * means the request itself is over a limit, and will fail again.
+     */
+    static StatusRuntimeException retryLater(Status status) {
+        return StatusProto.toStatusRuntimeException(com.google.rpc.Status.newBuilder()
+                .setCode(status.getCode().value())
+                .setMessage(status.getDescription() == null ? "" : status.getDescription())
+                .addDetails(Any.pack(RetryInfo.newBuilder()
+                        .setRetryDelay(com.google.protobuf.Duration.newBuilder()
+                                .setSeconds(RETRY_DELAY.getSeconds())
+                                .setNanos(RETRY_DELAY.getNano()))
+                        .build()))
+                .build());
     }
 
     /** The description for a {@link #serviceFailure(String)} status. */

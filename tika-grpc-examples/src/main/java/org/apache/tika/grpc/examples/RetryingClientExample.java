@@ -30,7 +30,8 @@ import org.apache.tika.grpc.v2.TikaV2ServiceGrpc;
 
 /**
  * A unary client that applies {@link RetryPolicy}: it retries when the server was busy or
- * down, with exponential backoff, and never retries a document that failed to parse.
+ * down, with exponential backoff and never sooner than a busy server asked, and never retries
+ * a document that failed to parse.
  * <pre>
  * RetryingClientExample &lt;host:port&gt; &lt;fetcher-id&gt; &lt;fetch-key&gt;
  * </pre>
@@ -92,11 +93,12 @@ public final class RetryingClientExample {
                 return new Outcome(document, Status.OK, attempt);
             } catch (StatusRuntimeException e) {
                 last = e.getStatus();
-                if (RetryPolicy.decide(last) != RetryPolicy.Decision.RETRY
+                if (RetryPolicy.decide(e) != RetryPolicy.Decision.RETRY
                         || attempt == maxAttempts) {
                     return new Outcome(null, last, attempt);
                 }
-                sleeper.sleep(backoff);
+                Duration asked = RetryPolicy.retryDelay(e).orElse(Duration.ZERO);
+                sleeper.sleep(asked.compareTo(backoff) > 0 ? asked : backoff);
                 backoff = backoff.multipliedBy(2);
             }
         }

@@ -240,7 +240,10 @@ public class TikaGrpcConcurrencyTest {
                                         .build())
                                 .getDocument().getStatus().getStatus().name();
                     } catch (StatusRuntimeException e) {
-                        return e.getStatus().getCode().name();
+                        // the RetryInfo has to survive the transport, in the trailers
+                        return e.getStatus().getCode().name()
+                                + (TikaGrpcV2ServerImplTest.retryDelay(e) != null
+                                ? "+RetryInfo" : "");
                     }
                 });
             }
@@ -250,7 +253,7 @@ public class TikaGrpcConcurrencyTest {
                 outcomes.add(future.get());
             }
             Collections.sort(outcomes);
-            assertEquals(List.of(Status.Code.RESOURCE_EXHAUSTED.name(),
+            assertEquals(List.of(Status.Code.RESOURCE_EXHAUSTED.name() + "+RetryInfo",
                             ParseStatus.Status.STATUS_SUCCESS.name()),
                     outcomes);
         } finally {
