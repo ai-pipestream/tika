@@ -38,9 +38,28 @@ import org.apache.tika.config.loader.TikaJsonConfig;
  */
 public class TikaGrpcConfig {
 
+    /**
+     * The ParseBytes content limit when {@code parseBytesMaxContentBytes} is not set: 256 MiB,
+     * so a typical web-crawl WARC of 100 MB or more fits without configuration.
+     */
+    public static final long DEFAULT_PARSE_BYTES_MAX_CONTENT_BYTES = 256L * 1024 * 1024;
+
+    /**
+     * Room for a ParseBytes request's other fields (resource name, URIs, parse context JSON)
+     * on top of its content, in the inbound limit derived when
+     * {@code maxInboundMessageBytes} is not set.
+     */
+    public static final int INBOUND_OVERHEAD_BYTES = 1024 * 1024;
+
     private boolean allowPerRequestConfig = false;
 
     private boolean allowComponentManagement = false;
+
+    private Integer maxInboundMessageBytes = null;
+
+    private Long parseBytesMaxContentBytes = null;
+
+    private Integer parseBytesMaxConcurrent = null;
 
     private boolean cancelRunningParse = false;
 
@@ -104,6 +123,119 @@ public class TikaGrpcConfig {
 
     public void setAllowComponentManagement(boolean allowComponentManagement) {
         this.allowComponentManagement = allowComponentManagement;
+    }
+
+    /**
+     * The largest message the server accepts on any RPC, in bytes, passed to gRPC's
+     * {@code maxInboundMessageSize}. When it is not set, the server uses
+     * {@link #effectiveMaxInboundMessageBytes()}: the ParseBytes content limit plus
+     * {@link #INBOUND_OVERHEAD_BYTES}, so the default ParseBytes limit is reachable.
+     * <p>
+     * gRPC reads a whole unary request into memory before the handler runs, so each
+     * request in flight takes at least this much heap.
+     *
+     * @return the configured limit in bytes, or {@code null} if not set
+     */
+    public Integer getMaxInboundMessageBytes() {
+        return maxInboundMessageBytes;
+    }
+
+    /**
+     * @param maxInboundMessageBytes positive limit in bytes, or {@code null} to derive it
+     *                               from the ParseBytes content limit
+     * @throws IllegalArgumentException if the value is present and not positive
+     */
+    public void setMaxInboundMessageBytes(Integer maxInboundMessageBytes) {
+        if (maxInboundMessageBytes != null && maxInboundMessageBytes <= 0) {
+            throw new IllegalArgumentException(
+                    "maxInboundMessageBytes must be positive, got: " + maxInboundMessageBytes);
+        }
+        this.maxInboundMessageBytes = maxInboundMessageBytes;
+    }
+
+    /**
+     * The largest {@code content} a ParseBytes request may carry, in bytes. gRPC applies
+     * {@link #getMaxInboundMessageBytes()} to the whole request first, so a limit above
+     * that one has no effect.
+     *
+     * @return the configured limit in bytes, or {@code null} if not set
+     */
+    public Long getParseBytesMaxContentBytes() {
+        return parseBytesMaxContentBytes;
+    }
+
+    /**
+     * @param parseBytesMaxContentBytes positive limit in bytes, or {@code null} to use
+     *                                  {@link #DEFAULT_PARSE_BYTES_MAX_CONTENT_BYTES}
+     * @throws IllegalArgumentException if the value is present and not positive
+     */
+    public void setParseBytesMaxContentBytes(Long parseBytesMaxContentBytes) {
+        if (parseBytesMaxContentBytes != null && parseBytesMaxContentBytes <= 0) {
+            throw new IllegalArgumentException(
+                    "parseBytesMaxContentBytes must be positive, got: "
+                            + parseBytesMaxContentBytes);
+        }
+        this.parseBytesMaxContentBytes = parseBytesMaxContentBytes;
+    }
+
+    /**
+     * @return the configured {@link #getMaxInboundMessageBytes()}, or else
+     *         {@link #effectiveParseBytesMaxContentBytes()} plus
+     *         {@link #INBOUND_OVERHEAD_BYTES}, at most {@link Integer#MAX_VALUE}
+     */
+    public int effectiveMaxInboundMessageBytes() {
+        if (maxInboundMessageBytes != null) {
+            return maxInboundMessageBytes;
+        }
+        return (int) Math.min(Integer.MAX_VALUE,
+                effectiveParseBytesMaxContentBytes() + INBOUND_OVERHEAD_BYTES);
+    }
+
+    /**
+     * @return the configured {@link #getParseBytesMaxContentBytes()}, or
+     *         {@link #DEFAULT_PARSE_BYTES_MAX_CONTENT_BYTES} when it is not set
+     */
+    public long effectiveParseBytesMaxContentBytes() {
+        return parseBytesMaxContentBytes != null
+                ? parseBytesMaxContentBytes
+                : DEFAULT_PARSE_BYTES_MAX_CONTENT_BYTES;
+    }
+
+    /**
+     * How many ParseBytes requests the server holds at once: parsing, or waiting for a pipes
+     * worker. A request over the limit is refused at once with {@code RESOURCE_EXHAUSTED},
+     * before its content is staged to disk, instead of holding its bytes in heap while it
+     * waits. When not set, the server uses twice {@code pipes.numClients}.
+     * <p>
+     * gRPC has already read a request into heap when this check runs, so it bounds how long
+     * request bytes are held and how much is spooled to {@code java.io.tmpdir}, not how many
+     * requests gRPC reads at once.
+     *
+     * @return the configured limit, or {@code null} if not set
+     */
+    public Integer getParseBytesMaxConcurrent() {
+        return parseBytesMaxConcurrent;
+    }
+
+    /**
+     * @param parseBytesMaxConcurrent positive limit, or {@code null} for twice
+     *                                {@code pipes.numClients}
+     * @throws IllegalArgumentException if the value is present and not positive
+     */
+    public void setParseBytesMaxConcurrent(Integer parseBytesMaxConcurrent) {
+        if (parseBytesMaxConcurrent != null && parseBytesMaxConcurrent <= 0) {
+            throw new IllegalArgumentException(
+                    "parseBytesMaxConcurrent must be positive, got: " + parseBytesMaxConcurrent);
+        }
+        this.parseBytesMaxConcurrent = parseBytesMaxConcurrent;
+    }
+
+    /**
+     * @return the configured {@link #getParseBytesMaxConcurrent()}, or twice
+     *         {@code numClients} when it is not set
+     */
+    public int effectiveParseBytesMaxConcurrent(int numClients) {
+        return parseBytesMaxConcurrent != null ? parseBytesMaxConcurrent : 2 * numClients;
     }
 
     /**

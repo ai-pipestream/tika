@@ -16,10 +16,16 @@
  */
 package org.apache.tika.pipes.grpc;
 
+import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.function.BiFunction;
+import java.util.regex.Pattern;
 
 import com.google.protobuf.Any;
+import com.google.protobuf.ByteString;
 import com.google.rpc.RetryInfo;
 import io.grpc.Context;
 import io.grpc.Status;
@@ -31,6 +37,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.apache.tika.detect.gzip.GZipSpecializationDetector;
 import org.apache.tika.grpc.mapper.DocumentBuilder;
 import org.apache.tika.grpc.v2.Document;
 import org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest;
@@ -39,7 +46,16 @@ import org.apache.tika.grpc.v2.FetchAndParseRequest;
 import org.apache.tika.grpc.v2.FetchAndParseResponse;
 import org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingRequest;
 import org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingResponse;
+import org.apache.tika.grpc.v2.ParseBytesRequest;
+import org.apache.tika.grpc.v2.ParseBytesResponse;
+import org.apache.tika.grpc.v2.ParseStatus;
+import org.apache.tika.grpc.v2.SourceOrigin;
 import org.apache.tika.grpc.v2.TikaV2ServiceGrpc;
+import org.apache.tika.io.TikaInputStream;
+import org.apache.tika.metadata.Metadata;
+import org.apache.tika.metadata.TikaCoreProperties;
+import org.apache.tika.mime.MediaType;
+import org.apache.tika.mime.MimeTypes;
 import org.apache.tika.parser.ParseContext;
 
 /**
@@ -149,6 +165,210 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
         };
     }
 
+
+    @Override
+    public void parseBytes(ParseBytesRequest request,
+                           StreamObserver<ParseBytesResponse> responseObserver) {
+        if (request.getContent().isEmpty()) {
+            responseObserver.onError(Status.INVALID_ARGUMENT
+                    .withDescription("content is required")
+                    .asRuntimeException());
+            return;
+        }
+        Cancellation cancellation = cancellation(responseObserver);
+        if (v1.denyPerRequestConfig(null, request.getParseContextJson(), responseObserver)) {
+            return;
+        }
+        ParseContext parseContext = v1.buildRequestParseContext(null, null,
+                request.getParseContextJson(), responseObserver);
+        if (parseContext == null) {
+            return;
+        }
+        // The permit is held until the reply is sent: hashing and detection below still
+        // read the request's bytes, so parseBytesMaxConcurrent bounds them too.
+        TikaGrpcServerImpl.ParseBytesPermit permit;
+        try {
+            permit = v1.admitParseBytes(request.getContent().size());
+        } catch (TikaGrpcServerImpl.ParseBytesTooLargeException e) {
+            // no RetryInfo: the same bytes will be over the limit again
+            responseObserver.onError(Status.RESOURCE_EXHAUSTED
+                    .withDescription(e.getMessage())
+                    .asRuntimeException());
+            return;
+        } catch (TikaGrpcServerImpl.ParseBytesBusyException e) {
+            responseObserver.onError(retryLater(Status.RESOURCE_EXHAUSTED
+                    .withDescription(e.getMessage())));
+            return;
+        }
+        try (permit) {
+            parseBytes(request, responseObserver, cancellation, parseContext, permit);
+        }
+    }
+
+    private void parseBytes(ParseBytesRequest request,
+                            StreamObserver<ParseBytesResponse> responseObserver,
+                            Cancellation cancellation, ParseContext parseContext,
+                            TikaGrpcServerImpl.ParseBytesPermit permit) {
+        TikaGrpcServerImpl.ParseBytesOutcome parseBytesOutcome;
+        if (!cancellation.begin()) {
+            return;
+        }
+        try {
+            // newInput() reads the bytes protobuf already holds without copying them.
+            parseBytesOutcome = v1.parseAdmitted(
+                    request.getContent().newInput(),
+                    request.getContent().size(),
+                    request.getResourceName(),
+                    parseContext,
+                    cancellation::dispatching,
+                    permit);
+        } catch (TikaGrpcServerImpl.ParseBytesSpoolException e) {
+            // The server's disk, not the request: a full or unwritable spool directory.
+            LOG.warn("could not stage ParseBytes content", e.getCause());
+            responseObserver.onError(retryLater(Status.RESOURCE_EXHAUSTED
+                    .withDescription(e.getMessage())));
+            return;
+        } catch (IllegalArgumentException e) {
+            responseObserver.onError(Status.INVALID_ARGUMENT
+                    .withDescription(e.getMessage())
+                    .asRuntimeException());
+            return;
+        } catch (Exception e) {
+            closeFailed("ParseBytes", e, cancellation, responseObserver);
+            return;
+        } finally {
+            cancellation.end();
+        }
+        if (cancellation.isCancelled()) {
+            return;
+        }
+        if (parseBytesOutcome == null) {
+            // The parse was interrupted, so there is no Document to return.
+            responseObserver.onError(Status.UNAVAILABLE
+                    .withDescription("parse was interrupted before a reply could be built")
+                    .asRuntimeException());
+            return;
+        }
+        Status failure = serviceFailure(parseBytesOutcome.status());
+        if (failure != null) {
+            responseObserver.onError(serviceFailureException(parseBytesOutcome.status(),
+                    failure.withDescription(serviceFailureDescription(
+                            parseBytesOutcome.status(), "ParseBytes content", null))));
+            return;
+        }
+        Document.Builder document = DocumentBuilder.build(
+                        parseBytesOutcome.primary(),
+                        request.getCorrelationId(),
+                        parseBytesOutcome.status(),
+                        parseBytesOutcome.diagnostic(),
+                        parseBytesOutcome.fetchParseTimeMs())
+                .toBuilder();
+        SourceOrigin.Builder origin = document.getOriginBuilder();
+        if (!request.getResourceName().isBlank()) {
+            origin.setFilename(request.getResourceName().trim());
+        }
+        origin.setByteSize(request.getContent().size());
+        if (!request.getSourceUri().isBlank()) {
+            origin.setSourceUri(request.getSourceUri());
+        }
+        if (!request.getEffectiveUri().isBlank()) {
+            origin.setEffectiveUri(request.getEffectiveUri());
+        }
+        if (!request.getBaseUri().isBlank()) {
+            origin.setBaseUri(request.getBaseUri());
+        }
+        origin.setTruncated(request.getTruncated());
+        // A parser can recover cut-off bytes without any sign of it (PDFBox rebuilds a PDF
+        // whose trailer is gone and loses the Info dictionary, title included), so a
+        // "success" on bytes the caller says are incomplete is a partial result.
+        // Whatever the status, the Document says the bytes were cut; only a success
+        // changes, to PARTIAL. A FAILED parse stays FAILED.
+        if (request.getTruncated()) {
+            ParseStatus.Builder status = document.getStatusBuilder();
+            if (status.getStatus() == ParseStatus.Status.STATUS_SUCCESS) {
+                status.setStatus(ParseStatus.Status.STATUS_PARTIAL);
+            }
+            status.addErrors(TRUNCATED_BY_CALLER);
+        }
+        // The caller's bytes are here, so a parse that failed before recording its digest
+        // or content type (or a pipeline with no digester) still says what was sent. A
+        // digest the pipeline recorded in another form (another algorithm, upper case,
+        // base32) is replaced: origin.sha256 is always lowercase hex SHA-256.
+        if (!isSha256Hex(origin.getSha256())) {
+            origin.setSha256(sha256Hex(request.getContent()));
+        }
+        document.setOrigin(origin);
+        if (document.getContentType().isEmpty()) {
+            String detected = detectContentType(request.getContent(), request.getResourceName());
+            if (detected != null) {
+                document.setContentType(detected);
+            }
+        }
+        ParseBytesResponse.Builder response = ParseBytesResponse.newBuilder()
+                .setDocument(document);
+        if (!request.getCorrelationId().isEmpty()) {
+            response.setCorrelationId(request.getCorrelationId());
+        }
+        responseObserver.onNext(response.build());
+        responseObserver.onCompleted();
+    }
+
+    static final String TRUNCATED_BY_CALLER = "content was truncated by the caller; metadata"
+            + " stored past the cut, such as a PDF's document info, may be missing";
+
+    private static final Pattern SHA256_HEX = Pattern.compile("[0-9a-f]{64}");
+
+    static boolean isSha256Hex(String digest) {
+        return digest != null && SHA256_HEX.matcher(digest).matches();
+    }
+
+    private static String sha256Hex(ByteString content) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            content.asReadOnlyByteBufferList().forEach(digest::update);
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (NoSuchAlgorithmException e) {
+            // Every JVM must provide SHA-256.
+            throw new IllegalStateException(e);
+        }
+    }
+
+    /**
+     * Detects the content type from the magic bytes and the resource name with tika-core's
+     * MIME registry, and looks one level inside gzip: a gzipped WARC or ARC is
+     * {@code application/warc+gz} or {@code application/arc+gz}, not plain
+     * {@code application/gzip}, whatever its name. Used only when the parse recorded no
+     * content type.
+     * <p>
+     * Deliberately not the full default detector: this runs in the server JVM, on bytes whose
+     * parse may just have crashed a worker, so it stays with checks that read a bounded
+     * prefix (container detectors open whole zip and OLE files).
+     */
+    static String detectContentType(ByteString content, String resourceName) {
+        Metadata metadata = new Metadata();
+        if (!resourceName.isBlank()) {
+            metadata.set(TikaCoreProperties.RESOURCE_NAME_KEY, resourceName.trim());
+        }
+        try (TikaInputStream tis = TikaInputStream.get(content.newInput())) {
+            MediaType type = MimeTypes.getDefaultMimeTypes().detect(tis, metadata,
+                    new ParseContext());
+            if (GZipSpecializationDetector.GZ.equals(type)
+                    || GZipSpecializationDetector.WARC_GZ.equals(type)
+                    || GZipSpecializationDetector.ARC_GZ.equals(type)) {
+                // Reads at most 1 KiB of compressed bytes. The magic bytes win over a name
+                // like crawl.warc.gz on a file that is not a WARC.
+                type = GZIP_SPECIALIZATION.detect(tis, metadata, new ParseContext());
+            }
+            return type.toString();
+        } catch (IOException e) {
+            LOG.debug("content type detection failed", e);
+            return null;
+        }
+    }
+
+    private static final GZipSpecializationDetector GZIP_SPECIALIZATION =
+            new GZipSpecializationDetector();
+
     /**
      * Validates one request, runs the fetch and parse, and sends its typed response, built by
      * {@code response} from the fetch key and the {@link Document}. Returns {@code false} when
@@ -186,7 +406,7 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
         }
         TikaGrpcServerImpl.FetchParseOutcome outcome;
         try {
-            outcome = v1.runFetchAndParse(request.fetcherId(), request.fetchKey(),
+            outcome = v1.runPublicFetchAndParse(request.fetcherId(), request.fetchKey(),
                     parseContext, cancellation::dispatching);
         } catch (RuntimeException e) {
             if (fetcherFailure(e, request.fetcherId(), responseObserver)) {

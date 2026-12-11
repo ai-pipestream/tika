@@ -29,6 +29,7 @@ as `grpc-netty-shaded`. It does not need Tika on its class path.
 |---|---|
 | `FetchAndParseExample` | One unary call with a deadline; reading the typed Document |
 | `BidiStreamingExample` | Many documents over one stream; a failed document does not end it |
+| `ParseBytesExample` | Sending bytes the client holds, with no fetcher; what a crawler sends for a page it cut at its size limit |
 | `RetryingClientExample` with `RetryPolicy` | Which answers to retry: a busy or down server yes, a wrong request or a broken document no |
 | `Documents` | Helpers for reading `extra` by key and type, and a printable summary |
 
@@ -57,6 +58,13 @@ Then, after `./mvnw install -Pfast -pl tika-grpc-api -am` once, from this module
   -Dexec.args="localhost:50052 docs report.html"
 ```
 
+`ParseBytesExample` needs no fetcher; it sends the file's bytes:
+
+```bash
+../mvnw -q compile exec:java -Dexec.mainClass=org.apache.tika.grpc.examples.ParseBytesExample \
+  -Dexec.args="localhost:50052 /path/to/report.html https://example.com/report.html"
+```
+
 `FetchAndParseExample` prints something like:
 
 ```
@@ -77,8 +85,8 @@ A fact about the server is a gRPC status; a fact about the document is in the Do
 
 | Answer | Meaning | What `RetryPolicy` does |
 |---|---|---|
-| `RESOURCE_EXHAUSTED` with a `google.rpc.RetryInfo` | every worker stayed busy for `pipes.maxWaitForClientMillis` | retry, no sooner than the RetryInfo delay |
-| `RESOURCE_EXHAUSTED` without one | the request is over a limit | give up; it will fail again |
+| `RESOURCE_EXHAUSTED` with a `google.rpc.RetryInfo` | the server is busy or short of a resource: every worker stayed busy for `pipes.maxWaitForClientMillis`; from ParseBytes also every `grpc.parseBytesMaxConcurrent` place taken, or no room to stage the bytes | retry, no sooner than the RetryInfo delay |
+| `RESOURCE_EXHAUSTED` without one | the request is over a limit, such as ParseBytes content over `grpc.parseBytesMaxContentBytes`, or gRPC's own inbound message limit | give up; it will fail again |
 | `UNAVAILABLE` | the pipes runtime or a fetcher could not start, or the server is stopping | retry with backoff |
 | `DEADLINE_EXCEEDED` | the client stopped waiting | retry, with a longer deadline |
 | `NOT_FOUND`, `INVALID_ARGUMENT`, `PERMISSION_DENIED` | the request is wrong | give up |
@@ -91,3 +99,9 @@ module declares (`csv:num-rows`, say). Without it those keys arrive as strings.
 
 Replies can be larger than gRPC's 4 MiB default for what a client accepts, since a
 Document carries every metadata key; `Channels.plaintext` raises the limit to 64 MiB.
+
+ParseBytes returns the same Document as FetchAndParse for the same bytes (`ExamplesTest`
+checks it). It adds what only the caller knows to `origin`: the URIs it sent, the size,
+the SHA-256 of the bytes, and `truncated`. A truncated body that still parses comes back
+`STATUS_PARTIAL`, because a parser can recover cut bytes and silently lose what was
+stored past the cut, such as a PDF's document info.

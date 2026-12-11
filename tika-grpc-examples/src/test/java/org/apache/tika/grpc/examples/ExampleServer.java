@@ -33,6 +33,8 @@ import org.apache.tika.pipes.grpc.TikaGrpcServer;
 final class ExampleServer implements AutoCloseable {
 
     static final String FETCHER_ID = "docs";
+    /** Small, so the examples can show the limit without sending 256 MiB. */
+    static final int PARSE_BYTES_LIMIT = 64 * 1024;
 
     final Path docs;
     final ManagedChannel channel;
@@ -51,6 +53,7 @@ final class ExampleServer implements AutoCloseable {
         Files.writeString(config, String.format(Locale.ROOT, """
                 {
                   "metadata-list": { "typedValues": true },
+                  "grpc": { "parseBytesMaxContentBytes": %d },
                   "pipes": {
                     "javaPath": %s,
                     "numClients": 1,
@@ -63,6 +66,7 @@ final class ExampleServer implements AutoCloseable {
                   "plugin-roots": %s
                 }
                 """,
+                PARSE_BYTES_LIMIT,
                 json(Paths.get(System.getProperty("java.home"), "bin", "java").toString()),
                 FETCHER_ID,
                 json(docs.toAbsolutePath().toString()),

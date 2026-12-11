@@ -18,12 +18,14 @@ package org.apache.tika.pipes.grpc;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -36,6 +38,7 @@ import com.fasterxml.jackson.module.jsonSchema.JsonSchemaGenerator;
 import com.google.rpc.Status;
 import io.grpc.protobuf.StatusProto;
 import io.grpc.stub.StreamObserver;
+import org.apache.commons.io.input.BoundedInputStream;
 import org.apache.commons.lang3.StringUtils;
 import org.pf4j.PluginManager;
 import org.slf4j.Logger;
@@ -45,7 +48,9 @@ import org.apache.tika.config.loader.TikaJsonConfig;
 import org.apache.tika.exception.TikaConfigException;
 import org.apache.tika.exception.TikaException;
 import org.apache.tika.metadata.Metadata;
+import org.apache.tika.metadata.TikaCoreProperties;
 import org.apache.tika.parser.ParseContext;
+import org.apache.tika.pipes.api.ComponentIds;
 import org.apache.tika.pipes.api.FetchEmitTuple;
 import org.apache.tika.pipes.api.PipesResult;
 import org.apache.tika.pipes.api.emitter.EmitKey;
@@ -53,6 +58,8 @@ import org.apache.tika.pipes.api.fetcher.FetchKey;
 import org.apache.tika.pipes.api.fetcher.Fetcher;
 import org.apache.tika.pipes.api.fetcher.FetcherFactory;
 import org.apache.tika.pipes.api.pipesiterator.PipesIteratorFactory;
+import org.apache.tika.pipes.core.EmitStrategy;
+import org.apache.tika.pipes.core.EmitStrategyConfig;
 import org.apache.tika.pipes.core.Lease;
 import org.apache.tika.pipes.core.PipesConfig;
 import org.apache.tika.pipes.core.PipesException;
@@ -106,11 +113,16 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
     PipesConfig pipesConfig;
     TikaGrpcConfig tikaGrpcConfig;
     PipesParser pipesParser;
+    long parseBytesMaxContentBytes;
+    /** See {@link TikaGrpcConfig#getParseBytesMaxConcurrent()}. */
+    int parseBytesMaxConcurrent;
+    Semaphore parseBytesAdmission;
+    ParseBytesSpool spool;
     FetcherManager fetcherManager;
     ConfigStore configStore;
     Path tikaConfigPath;
     PluginManager pluginManager;
-    private AutoCloseable igniteStoreServer;
+    AutoCloseable igniteStoreServer;
     /**
      * One permit per pipes client. A parse takes a permit before it asks the pipes parser
      * for a client, so the wait for a free worker happens here, where an interrupt costs
@@ -149,58 +161,73 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         // Security-sensitive grpc features (per-request config, runtime component
         // modifications) are off unless explicitly enabled in the "grpc" section.
         tikaGrpcConfig = TikaGrpcConfig.load(tikaJsonConfig);
-
-        // PipesClient is single-threaded; the pool admits pipes.numClients at a time.
-        pipesParser = PipesParser.load(tikaJsonConfig, pipesConfig);
-        parseSlots = new Semaphore(pipesConfig.getNumClients(), true);
-        exceptionReportingConfigured = tikaJsonConfig.getRootNode()
-                .path("parse-context").has("exception-reporting");
-        
+        parseBytesMaxContentBytes = tikaGrpcConfig.effectiveParseBytesMaxContentBytes();
+        spool = ParseBytesSpool.create(configPath,
+                Path.of(System.getProperty("java.io.tmpdir")), pipesConfig.getMaxInlineBytes());
         try {
-            if (pluginRootsOverride != null && !pluginRootsOverride.trim().isEmpty()) {
-                // Use command-line plugin roots
-                pluginManager = TikaPluginManager.loadFromPaths(pluginRootsOverride);
-            } else {
-                // Use plugin roots from config file
-                pluginManager = TikaPluginManager.load(tikaJsonConfig);
-            }
-            pluginManager.loadPlugins();
-            pluginManager.startPlugins();
-        } catch (TikaConfigException e) {
-            // plugin-roots not configured: probe the install layout like the
-            // other pipes entry points (TIKA-4864/TIKA-4865)
-            String defaultRoot = DefaultPluginsDir.resolve(TikaGrpcServerImpl.class);
-            LOG.warn("plugin-roots not configured ({}); falling back to {}",
-                    e.getMessage(), defaultRoot);
+            // The server and its forked workers load the user's config plus the ParseBytes
+            // spool fetcher.
+            tikaJsonConfig = TikaJsonConfig.load(spool.effectiveConfig());
+
+            // PipesClient is single-threaded; the pool admits pipes.numClients at a time.
+            pipesParser = PipesParser.load(tikaJsonConfig, pipesConfig);
+            parseSlots = new Semaphore(pipesConfig.getNumClients(), true);
+            parseBytesMaxConcurrent =
+                    tikaGrpcConfig.effectiveParseBytesMaxConcurrent(pipesConfig.getNumClients());
+            parseBytesAdmission = new Semaphore(parseBytesMaxConcurrent);
+            exceptionReportingConfigured = tikaJsonConfig.getRootNode()
+                    .path("parse-context").has("exception-reporting");
+
             try {
-                pluginManager = TikaPluginManager.loadFromPaths(defaultRoot);
+                if (pluginRootsOverride != null && !pluginRootsOverride.trim().isEmpty()) {
+                    // Use command-line plugin roots
+                    pluginManager = TikaPluginManager.loadFromPaths(pluginRootsOverride);
+                } else {
+                    // Use plugin roots from config file
+                    pluginManager = TikaPluginManager.load(tikaJsonConfig);
+                }
                 pluginManager.loadPlugins();
                 pluginManager.startPlugins();
-            } catch (TikaConfigException | IOException e2) {
-                LOG.warn("could not load plugins from {}, starting with none: {}",
-                        defaultRoot, e2.getMessage());
-                pluginManager = new org.pf4j.DefaultPluginManager();
+            } catch (TikaConfigException e) {
+                // plugin-roots not configured: probe the install layout like the
+                // other pipes entry points (TIKA-4864/TIKA-4865)
+                String defaultRoot = DefaultPluginsDir.resolve(TikaGrpcServerImpl.class);
+                LOG.warn("plugin-roots not configured ({}); falling back to {}",
+                        e.getMessage(), defaultRoot);
+                try {
+                    pluginManager = TikaPluginManager.loadFromPaths(defaultRoot);
+                    pluginManager.loadPlugins();
+                    pluginManager.startPlugins();
+                } catch (TikaConfigException | IOException e2) {
+                    LOG.warn("could not load plugins from {}, starting with none: {}",
+                            defaultRoot, e2.getMessage());
+                    pluginManager = new org.pf4j.DefaultPluginManager();
+                }
             }
-        }
 
-        if (pluginManager.getPlugins().isEmpty()) {
-            LOG.warn("tika-grpc started with no tika-pipes plugins loaded. "
-                    + "Most RPC calls will fail with 'fetcher type unknown' or "
-                    + "similar. Place tika-pipes-<plugin>-<version>.zip files in "
-                    + "a `plugins/` directory next to tika-grpc.jar (or configure "
-                    + "`plugin-roots` in your tika config). Plugin zips are "
-                    + "published at https://downloads.apache.org/tika/<version>/.");
-        }
+            if (pluginManager.getPlugins().isEmpty()) {
+                LOG.warn("tika-grpc started with no tika-pipes plugins loaded. "
+                        + "Most RPC calls will fail with 'fetcher type unknown' or "
+                        + "similar. Place tika-pipes-<plugin>-<version>.zip files in "
+                        + "a `plugins/` directory next to tika-grpc.jar (or configure "
+                        + "`plugin-roots` in your tika config). Plugin zips are "
+                        + "published at https://downloads.apache.org/tika/<version>/.");
+            }
 
-        this.configStore = createConfigStore();
-        if (tikaGrpcConfig.isAllowComponentManagement()
-                && configStore instanceof InMemoryConfigStore) {
-            LOG.warn("allowComponentManagement is on with configStoreType 'memory': {}",
-                    MEMORY_STORE_SAVE_REFUSED);
-        }
+            this.configStore = createConfigStore();
+            if (tikaGrpcConfig.isAllowComponentManagement()
+                    && configStore instanceof InMemoryConfigStore) {
+                LOG.warn("allowComponentManagement is on with configStoreType 'memory': {}",
+                        MEMORY_STORE_SAVE_REFUSED);
+            }
 
-        fetcherManager = FetcherManager.load(pluginManager, tikaJsonConfig,
-                tikaGrpcConfig.isAllowComponentManagement(), this.configStore);
+            fetcherManager = FetcherManager.load(pluginManager, tikaJsonConfig,
+                    tikaGrpcConfig.isAllowComponentManagement(), this.configStore);
+        } catch (TikaConfigException | IOException | RuntimeException e) {
+            // The caller never gets this object, so release what it acquired so far.
+            postShutdown();
+            throw e;
+        }
     }
 
     private ConfigStore createConfigStore() throws TikaConfigException {
@@ -450,7 +477,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
      */
     private boolean fetchAndParseImpl(FetchAndParseRequest request, ParseContext parseContext,
                                       StreamObserver<FetchAndParseReply> responseObserver) {
-        FetchParseOutcome outcome = runFetchAndParse(
+        FetchParseOutcome outcome = runPublicFetchAndParse(
                 request.getFetcherId(), request.getFetchKey(), parseContext);
         if (outcome == null) {
             closeInterrupted(request.getFetchKey(), responseObserver);
@@ -479,6 +506,24 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
                 .withDescription("interrupted before the fetch and parse of '" + fetchKey
                         + "' finished")
                 .asRuntimeException());
+    }
+
+    /**
+     * {@link #runFetchAndParse} for the FetchAndParse RPCs. A fetcher id in the reserved
+     * {@code __} namespace, such as the ParseBytes spool fetcher, fails like an unknown id.
+     */
+    FetchParseOutcome runPublicFetchAndParse(String fetcherId, String fetchKey,
+                                             ParseContext parseContext) {
+        return runPublicFetchAndParse(fetcherId, fetchKey, parseContext, Dispatch.ALWAYS);
+    }
+
+    /** {@link #runPublicFetchAndParse(String, String, ParseContext)} with a {@link Dispatch}. */
+    FetchParseOutcome runPublicFetchAndParse(String fetcherId, String fetchKey,
+                                             ParseContext parseContext, Dispatch dispatch) {
+        if (ComponentIds.isSystem(fetcherId)) {
+            throw new FetcherNotFoundException(fetcherId, null);
+        }
+        return runFetchAndParse(fetcherId, fetchKey, parseContext, dispatch);
     }
 
     /**
@@ -639,6 +684,144 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
     }
 
     /**
+     * Parses the bytes sent with a ParseBytes request. {@link ParseBytesSpool} passes them
+     * to the forked pipes worker, inline or through a spool file.
+     *
+     * @param requestContext the per-request context already validated by
+     *                       {@link #buildRequestParseContext}; {@code null} means none
+     * @return {@code null} when the thread was interrupted before the parse finished
+     */
+    ParseBytesOutcome runParseBytes(InputStream content, long size, String resourceNameHint,
+                                    ParseContext requestContext) throws IOException {
+        return runParseBytes(content, size, resourceNameHint, requestContext, Dispatch.ALWAYS);
+    }
+
+    /**
+     * {@link #runParseBytes(InputStream, long, String, ParseContext)} with a
+     * {@link Dispatch}. Also returns {@code null} when {@code dispatch} refuses.
+     *
+     * @throws ParseBytesBusyException when {@code parseBytesMaxConcurrent} requests are
+     *                                 already in progress
+     */
+    ParseBytesOutcome runParseBytes(InputStream content, long size, String resourceNameHint,
+                                    ParseContext requestContext, Dispatch dispatch)
+            throws IOException {
+        if (content == null) {
+            throw new IllegalArgumentException("content is required");
+        }
+        try (ParseBytesPermit permit = admitParseBytes(size)) {
+            return parseAdmitted(content, size, resourceNameHint, requestContext, dispatch,
+                    permit);
+        }
+    }
+
+    /**
+     * Admits one ParseBytes request: checks its size, then takes one of the
+     * {@code parseBytesMaxConcurrent} places. The caller holds the permit for as long as the
+     * request holds memory (the v2 server keeps it until its reply is built) and closes it.
+     * Taken before staging: a request turned away here never reaches the spool, and gives
+     * its bytes back to the heap now instead of after maxWaitForClientMillis.
+     *
+     * @throws IllegalArgumentException    for no content
+     * @throws ParseBytesTooLargeException over {@code parseBytesMaxContentBytes}
+     * @throws ParseBytesBusyException     when no place is free
+     */
+    ParseBytesPermit admitParseBytes(long size) {
+        if (size <= 0) {
+            throw new IllegalArgumentException("content is required");
+        }
+        // Separate from maxInboundMessageBytes, which gRPC applies to the whole request.
+        if (size > parseBytesMaxContentBytes) {
+            throw new ParseBytesTooLargeException(
+                    "content exceeds the ParseBytes limit of " + parseBytesMaxContentBytes
+                            + " bytes");
+        }
+        if (!parseBytesAdmission.tryAcquire()) {
+            throw new ParseBytesBusyException();
+        }
+        return new ParseBytesPermit(parseBytesAdmission);
+    }
+
+    /**
+     * Parses {@code size} bytes of ParseBytes content for a request already admitted with
+     * {@code permit}. No more than {@code size} bytes are read from {@code content}, so the
+     * spool never holds more than the size that was admitted.
+     */
+    ParseBytesOutcome parseAdmitted(InputStream content, long size, String resourceNameHint,
+                                    ParseContext requestContext, Dispatch dispatch,
+                                    ParseBytesPermit permit) throws IOException {
+        if (content == null || permit == null) {
+            throw new IllegalArgumentException("content and an admission permit are required");
+        }
+        InputStream bounded = BoundedInputStream.builder()
+                .setInputStream(content)
+                .setMaxCount(size)
+                .setPropagateClose(true)
+                .get();
+        return stageAndParse(bounded, resourceNameHint, requestContext, dispatch);
+    }
+
+    /** One of the {@code parseBytesMaxConcurrent} places; closing it again does nothing. */
+    static final class ParseBytesPermit implements AutoCloseable {
+        private final Semaphore admission;
+        private final AtomicBoolean released = new AtomicBoolean();
+
+        ParseBytesPermit(Semaphore admission) {
+            this.admission = admission;
+        }
+
+        @Override
+        public void close() {
+            if (released.compareAndSet(false, true)) {
+                admission.release();
+            }
+        }
+    }
+
+    private ParseBytesOutcome stageAndParse(InputStream content, String resourceNameHint,
+                                            ParseContext requestContext, Dispatch dispatch)
+            throws IOException {
+        Metadata tikaMetadata = new Metadata();
+        if (resourceNameHint != null && !resourceNameHint.isBlank()) {
+            tikaMetadata.set(TikaCoreProperties.RESOURCE_NAME_KEY, resourceNameHint.trim());
+        }
+        long fetchParseStart = System.nanoTime();
+        ParseContext parseContext = requestContext == null ? new ParseContext() : requestContext;
+        // The reply is the only output of ParseBytes: no result goes to an emitter.
+        parseContext.set(EmitStrategyConfig.class,
+                new EmitStrategyConfig(EmitStrategy.PASSBACK_ALL));
+        ParseBytesSpool.Payload staged;
+        try {
+            staged = spool.stage(content, resourceNameHint, parseContext);
+        } catch (IOException e) {
+            throw new ParseBytesSpoolException(e);
+        }
+        try (ParseBytesSpool.Payload payload = staged) {
+            FetchKey fetchKey = payload.fetchKey();
+            FetchParseOutcome outcome = executeTuple(new FetchEmitTuple(
+                    fetchKey.getFetchKey(),
+                    fetchKey,
+                    new EmitKey(),
+                    tikaMetadata,
+                    parseContext,
+                    FetchEmitTuple.ON_PARSE_EXCEPTION.SKIP), fetchParseStart, dispatch);
+            if (outcome == null) {
+                return null;
+            }
+            return new ParseBytesOutcome(
+                    payload.scrub(outcome.primary()),
+                    outcome.status(),
+                    spool.scrub(outcome.diagnostic()),
+                    outcome.fetchParseTimeMs());
+        } catch (PipesException e) {
+            throw new RuntimeException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
+    /**
      * Checks that the fetcher named {@code fetcherId} exists and can be built (building it if
      * this is its first use), and returns its registered id. The fork does the fetching, so
      * the server releases its fetcher lease before it returns.
@@ -666,6 +849,38 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         FetcherNotFoundException(String fetcherId, Throwable cause) {
             super("Could not find fetcher with name " + fetcherId, cause);
         }
+    }
+
+    static final class ParseBytesTooLargeException extends RuntimeException {
+        ParseBytesTooLargeException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * The content could not be written to the spool directory (a full or unwritable disk).
+     * The server's fault, not the request's: v2 answers {@code RESOURCE_EXHAUSTED}.
+     */
+    static final class ParseBytesSpoolException extends RuntimeException {
+        ParseBytesSpoolException(IOException cause) {
+            super("the server could not stage the content; retry later", cause);
+        }
+    }
+
+    /** {@code parseBytesMaxConcurrent} ParseBytes requests are already in progress. */
+    static final class ParseBytesBusyException extends RuntimeException {
+        ParseBytesBusyException() {
+            super("too many ParseBytes requests in progress; retry later");
+        }
+    }
+
+    /**
+     * Result of one ParseBytes parse. {@code primary} is {@code null} when the forked pipes
+     * worker returned no metadata. {@code diagnostic} is the outcome's diagnostic with the
+     * spool directory taken out, or {@code null}.
+     */
+    record ParseBytesOutcome(Metadata primary, String status, String diagnostic,
+                             long fetchParseTimeMs) {
     }
 
     /**
@@ -700,6 +915,12 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
     @Override
     public void saveFetcher(SaveFetcherRequest request,
                               StreamObserver<SaveFetcherReply> responseObserver) {
+        if (ComponentIds.isSystem(request.getFetcherId())) {
+            responseObserver.onError(io.grpc.Status.INVALID_ARGUMENT
+                    .withDescription("invalid fetcher id")
+                    .asRuntimeException());
+            return;
+        }
         if (denyComponentManagement(responseObserver)) {
             return;
         }
@@ -765,6 +986,12 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
     @Override
     public void getFetcher(GetFetcherRequest request,
                            StreamObserver<GetFetcherReply> responseObserver) {
+        // A fetcher in the reserved namespace gets the same answer as an unknown id.
+        if (ComponentIds.isSystem(request.getFetcherId())) {
+            responseObserver.onError(StatusProto.toStatusException(
+                    notFoundStatus(request.getFetcherId())));
+            return;
+        }
         GetFetcherReply.Builder getFetcherReply = GetFetcherReply.newBuilder();
         try (Lease<Fetcher> lease = fetcherManager.getFetcher(request.getFetcherId())) {
             ExtensionConfig config = lease.get().getExtensionConfig();
@@ -817,6 +1044,12 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
     @Override
     public void deleteFetcher(DeleteFetcherRequest request,
                               StreamObserver<DeleteFetcherReply> responseObserver) {
+        // A fetcher in the reserved namespace gets the same answer as an unknown id.
+        if (ComponentIds.isSystem(request.getFetcherId())) {
+            responseObserver.onNext(DeleteFetcherReply.newBuilder().setSuccess(false).build());
+            responseObserver.onCompleted();
+            return;
+        }
         if (denyComponentManagement(responseObserver)) {
             return;
         }
@@ -982,9 +1215,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         }
     }
 
-    /**
-     * Releases resources, including the embedded Ignite server if one was started.
-     */
+    /** Closes the embedded Ignite server, if one was started. {@link #postShutdown()} calls it last. */
     public void shutdown() {
         if (igniteStoreServer != null) {
             LOG.info("Shutting down embedded Ignite server");
@@ -999,18 +1230,27 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
     }
 
     /**
-     * Close the pipes parser, to be called after TikaGrpcServer has shut down.
+     * Closes the pipes parser, releases the ParseBytes spool (its fetcher in the config store,
+     * its directory and its effective config), then closes the embedded Ignite server that
+     * backs the config store.
      */
     void postShutdown() {
-        if (pipesParser != null) {
-            LOG.info("Shutting down the pipes parser");
-            try {
-                pipesParser.close();
-            } catch (IOException e) {
-                LOG.error("Error closing the pipes parser", e);
-            } finally {
-                pipesParser = null;
+        try {
+            if (pipesParser != null) {
+                LOG.info("Shutting down the pipes parser");
+                try {
+                    pipesParser.close();
+                } catch (IOException e) {
+                    LOG.error("Error closing the pipes parser", e);
+                } finally {
+                    pipesParser = null;
+                }
             }
+            if (spool != null) {
+                spool.release(configStore);
+            }
+        } finally {
+            shutdown();
         }
     }
 }

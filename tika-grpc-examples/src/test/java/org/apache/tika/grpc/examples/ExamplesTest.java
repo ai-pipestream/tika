@@ -19,19 +19,25 @@ package org.apache.tika.grpc.examples;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
+import com.google.protobuf.ByteString;
 import io.grpc.Status;
+import io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -39,6 +45,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
 
 import org.apache.tika.grpc.v2.Document;
+import org.apache.tika.grpc.v2.ParseBytesRequest;
 import org.apache.tika.grpc.v2.ParseStatus;
 
 /**
@@ -157,6 +164,114 @@ class ExamplesTest {
         assertFalse(outcome.accepted());
         assertEquals(1, outcome.attempts());
         assertEquals(List.of(), sleeps);
+    }
+
+    @Test
+    void parseBytesNeedsNoFetcher() throws Exception {
+        byte[] html = Files.readAllBytes(server.docs.resolve("report.html"));
+
+        Document document = ParseBytesExample.parseBytes(server.channel,
+                ParseBytesRequest.newBuilder()
+                        .setCorrelationId("upload-17")
+                        .setContent(ByteString.copyFrom(html))
+                        .setResourceName("report.html")
+                        .build());
+
+        assertEquals(ParseStatus.Status.STATUS_SUCCESS, document.getStatus().getStatus());
+        assertEquals("upload-17", document.getId());
+        assertEquals("Quarterly Report", document.getMetadata().getTitle());
+        assertEquals("report.html", document.getOrigin().getFilename());
+        assertEquals(html.length, document.getOrigin().getByteSize());
+        // origin.sha256 is always the lowercase hex SHA-256 of the bytes sent
+        assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(html)),
+                document.getOrigin().getSha256());
+        assertFalse(document.getOrigin().getTruncated());
+    }
+
+    @Test
+    void parseBytesAndFetchAndParseAgreeOnTheDocument() throws Exception {
+        for (String name : List.of("report.html", "memo.rtf")) {
+            Document fetched = FetchAndParseExample.fetchAndParse(server.channel,
+                    ExampleServer.FETCHER_ID, name);
+            Document sent = ParseBytesExample.parseBytes(server.channel,
+                    ParseBytesRequest.newBuilder()
+                            .setContent(ByteString.copyFrom(
+                                    Files.readAllBytes(server.docs.resolve(name))))
+                            .setResourceName(name)
+                            .build());
+
+            assertEquals(fetched.getStatus().getStatus(), sent.getStatus().getStatus(), name);
+            assertEquals(fetched.getContentType(), sent.getContentType(), name);
+            assertEquals(fetched.getOrigin().getParser(), sent.getOrigin().getParser(), name);
+            assertEquals(fetched.getMetadata(), sent.getMetadata(), name);
+        }
+    }
+
+    @Test
+    void crawledPageCutAtTheLimitComesBackPartial() throws Exception {
+        byte[] page = Files.readAllBytes(server.docs.resolve("report.html"));
+
+        ParseBytesRequest request = ParseBytesExample.crawledPage("http://example.com/q3",
+                "https://example.com/reports/q3.html", page, 60);
+        Document document = ParseBytesExample.parseBytes(server.channel, request);
+
+        assertTrue(request.getTruncated());
+        assertEquals(60, request.getContent().size());
+        // the cut HTML still parses, but the server will not call it a success
+        assertEquals(ParseStatus.Status.STATUS_PARTIAL, document.getStatus().getStatus());
+        assertTrue(document.getStatus().getErrorsList().stream()
+                .anyMatch(e -> e.contains("truncated")), document.getStatus().toString());
+        assertEquals("Quarterly Report", document.getMetadata().getTitle());
+        assertEquals("http://example.com/q3", document.getId());
+        assertEquals("http://example.com/q3", document.getOrigin().getSourceUri());
+        assertEquals("https://example.com/reports/q3.html",
+                document.getOrigin().getEffectiveUri());
+        assertEquals("q3.html", document.getOrigin().getFilename());
+        assertTrue(document.getOrigin().getTruncated());
+        assertTrue(Documents.usable(document));
+
+        ParseBytesRequest whole = ParseBytesExample.crawledPage("http://example.com/q3",
+                "https://example.com/reports/q3.html", page, page.length);
+        assertFalse(whole.getTruncated());
+        assertEquals(ParseStatus.Status.STATUS_SUCCESS,
+                ParseBytesExample.parseBytes(server.channel, whole).getStatus().getStatus());
+    }
+
+    @Test
+    void parseBytesRefusesMissingOrOversizedContent() {
+        StatusRuntimeException empty = assertThrows(StatusRuntimeException.class,
+                () -> ParseBytesExample.parseBytes(server.channel,
+                        ParseBytesRequest.newBuilder().setResourceName("x.txt").build()));
+        assertEquals(Status.Code.INVALID_ARGUMENT, empty.getStatus().getCode());
+
+        StatusRuntimeException tooBig = assertThrows(StatusRuntimeException.class,
+                () -> ParseBytesExample.parseBytes(server.channel,
+                        ParseBytesRequest.newBuilder()
+                                .setContent(ByteString.copyFrom(
+                                        new byte[ExampleServer.PARSE_BYTES_LIMIT + 1]))
+                                .build()));
+        // the same code as a busy server, but without a RetryInfo: do not retry
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED, tooBig.getStatus().getCode());
+        assertTrue(tooBig.getStatus().getDescription().contains("limit"),
+                tooBig.getStatus().getDescription());
+        assertTrue(RetryPolicy.retryDelay(tooBig).isEmpty());
+        assertEquals(RetryPolicy.Decision.GIVE_UP, RetryPolicy.decide(tooBig));
+    }
+
+    @Test
+    void parseBytesMainPrintsTheDocument() throws Exception {
+        String printed = captureStdout(() -> ParseBytesExample.main(new String[]{
+                "localhost:" + server.channel.authority().split(":")[1],
+                server.docs.resolve("memo.rtf").toString(), "file:///shared/memo.rtf"}));
+        assertTrue(printed.contains("id:           memo.rtf"), printed);
+        assertTrue(printed.contains("title:        Memo"), printed);
+    }
+
+    @Test
+    void fileNameIsTheLastPathSegment() {
+        assertEquals("q3.html", ParseBytesExample.fileName("https://example.com/r/q3.html?x=1"));
+        assertEquals("", ParseBytesExample.fileName("https://example.com/"));
+        assertEquals("", ParseBytesExample.fileName("https://example.com"));
     }
 
     interface ThrowingRunnable {
