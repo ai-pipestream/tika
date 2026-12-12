@@ -51,7 +51,27 @@ message Document {
   DocumentMetadata metadata = 20;      // typed common fields
   repeated MetadataField extra = 21;   // tagged tail: everything not already typed
 
-  // Field numbers 3, 10-19 and 30+ are left unassigned for later fields.
+  // The documents found inside this one, in the order Tika's recursive parse lists
+  // them: a WARC's records, an archive's entries, an email's attachments, and the
+  // documents inside those. Flat: nesting is in each one's path.
+  repeated EmbeddedDocument embedded = 30;
+
+  // Field numbers 3, 10-19 and 31+ are left unassigned for later fields.
+}
+
+// One document found inside a Document, typed the same way.
+message EmbeddedDocument {
+  // Where it sits, as Tika's tk:embedded-resource-path: "/page.html", or
+  // "/archive.zip/report.pdf" for a document inside another embedded one.
+  string path = 1;
+  // Tika-detected MIME type.
+  string content_type = 2;
+  // filename, byte_size, parser and sha256 as Tika recorded them for this document.
+  SourceOrigin origin = 3;
+  // STATUS_PARTIAL with the error when its parse failed after recording metadata.
+  ParseStatus status = 4;
+  DocumentMetadata metadata = 5;
+  repeated MetadataField extra = 6;
 }
 
 message SourceOrigin {

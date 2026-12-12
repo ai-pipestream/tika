@@ -24,6 +24,7 @@
 *** xref:using-tika/server/tls.adoc[TLS/SSL Configuration]
 *** xref:using-tika/server/monitoring.adoc[Monitoring with Prometheus]
 ** xref:using-tika/grpc/index.adoc[gRPC]
+*** xref:using-tika/grpc/grpc-parsers.adoc[Tutorial: A FastWARC Parser]
 ** xref:using-tika/docker.adoc[Running Tika in Docker]
 ** xref:using-tika/osgi.adoc[Using Tika in OSGi]
 * xref:pipes/index.adoc[Pipes]

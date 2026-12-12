@@ -43,6 +43,26 @@ captured, so the parse and the crawl record describe the same thing.
 The proto change is additive: the RPC, its request and response, and four new
 `SourceOrigin` fields (5 to 8).
 
+## ParseBytesStream
+
+`ParseBytesStream` takes the same request as a stream: a `header` with every field
+but `content`, then the bytes as any number of `chunk` messages. A client can send a
+large file without building one big message, and needs no inbound limit above its
+chunk size. The header takes a place under `parseBytesMaxConcurrent`; the server
+writes each chunk to a spool file as it arrives and hashes it on the way, so the
+content is never held in memory. More bytes than `parseBytesMaxContentBytes` end the
+call with `RESOURCE_EXHAUSTED` as soon as the chunk that crosses the limit arrives. A
+chunk before the header, or a second header, is `INVALID_ARGUMENT`; so is a stream
+that closes with no content.
+
+The answer is a stream too, and starts while the parse is still running: one message
+per embedded document, sent as soon as the worker finishes it, then the `Document`
+last, with `embedded` left empty. A WARC's first record reaches the client while the
+rest of the file is still being parsed, and a crawl with forty thousand pages comes
+back as forty thousand small messages instead of one very large one.
+`FetchAndParseStream` does the same for a fetched file. See
+[Streaming embedded documents](#streaming-embedded-documents).
+
 ## How the bytes reach the worker
 
 Parsing happens in the forked pipes workers, as for FetchAndParse. Content up to
@@ -101,6 +121,43 @@ the crawler that cut the bytes can. With `truncated=true`, a `STATUS_SUCCESS` be
 `STATUS_PARTIAL` and every status gets an error saying the content was truncated.
 `pipes_status` keeps the raw value. Without the flag nothing changes.
 
+## Streaming embedded documents
+
+`FetchAndParseStream` and `ParseBytesStream` ask the forked worker to hand on each
+embedded document as it finishes, instead of collecting them all and returning one
+list at the end. Neither the worker nor the server ever holds the whole list.
+
+- In the worker, the recursive parse puts each finished document in a queue of 16,
+  after the metadata filter has run on it. The worker's connection thread writes them
+  to the server as they come, ahead of the final result, which then holds only the
+  container. When the queue is full the parse waits; each document taken counts as
+  progress for the pipes timeouts.
+- In the server, each document is sent to the client as it arrives, at the pace the
+  client reads: before each one the server waits until gRPC has room to send. While
+  it waits it reads nothing more from the worker, so a slow client slows the parse
+  down instead of filling memory.
+- A client that reads nothing for `streamStallTimeoutMillis` (60 s by default) gets
+  `RESOURCE_EXHAUSTED`, and the parse finishes without sending anything more. Keep it
+  below the pipes `progressTimeoutMillis` (120 s by default).
+- A client that cancels stops the call as in FetchAndParse: the parse finishes and the
+  rest is dropped, unless `cancelRunningParse` is set.
+- A parse that fails after some embedded documents were sent still ends with its
+  `Document`: `STATUS_PARTIAL` or `STATUS_FAILED` with the error, after the documents
+  that made it. A call that fails outright ends with the gRPC error and no `Document`.
+
+Only recursive parses (`RMETA`, the default) stream. Each streamed document has the
+same fields as in the unary reply. `tk:final-embedded-resource-path` is written from
+the names known when the document ends, so it is left out for a document inside a
+nameless document that has not ended yet.
+
+Measured on a generated crawl of 40,000 pages (35 MB as `.warc.gz`, 103 MB
+uncompressed) through FastWARC, with the server at `-Xmx96m` and the worker at
+`-Xmx256m`: the first page reached the client after 0.3 to 2.8 s, all 40,000 by 12 to
+20 s, and the server's heap after GC stayed near 36 MB. The unary `FetchAndParse` of
+the same file ran the 256 MB worker out of memory, and the earlier ParseBytesStream,
+which collected the chunks in memory, ran the 96 MB server out of memory on the
+uncompressed upload.
+
 ## Not covered
 
 A cancelled call lets the running parse finish and drops the result, the same as
@@ -116,6 +173,12 @@ mvn clean verify -pl tika-grpc-api,tika-grpc-mapper,tika-grpc
 The tests cover parity with FetchAndParse on the same file, the inline and spooled
 paths, the size and concurrency limits, cancel, the fallback digest and type
 (including `.warc.gz`), truncation, and the reserved fetcher id.
+`TikaGrpcV2StreamingTest` runs the streaming RPCs over a real HTTP/2 connection on a
+generated 3,000-record WARC: the first record arrives while the parse still holds its
+worker, the stream matches the unary reply, a slow reader gets every record, a client
+that stops reading is cut off and the server carries on, a cancel frees the worker,
+chunk boundaries inside records, chunks on disk before the upload ends, and the bad
+stream cases.
 
 It has also been run from a crawler: [tika-demo](https://github.com/dpol1/tika-demo)
 runs a StormCrawler 3.7 crawl whose parse bolt sends every fetched body to

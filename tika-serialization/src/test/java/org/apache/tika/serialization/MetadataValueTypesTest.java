@@ -63,6 +63,17 @@ public class MetadataValueTypesTest {
     }
 
     @Test
+    public void testDateIsLearnedButWrittenAsAString() throws Exception {
+        String key = PREFIX + "learned:date";
+        MetadataValueTypes.learn(key, "DATE");
+        assertEquals(Property.ValueType.DATE, MetadataValueTypes.get(key));
+        Metadata m = new Metadata();
+        m.set(key, "2026-12-12T00:00:00Z");
+        JsonMetadataList.setTypedValues(true);
+        assertEquals("2026-12-12T00:00:00Z", toJson(m).get(key).textValue());
+    }
+
+    @Test
     public void testFirstLearnedWins() {
         String key = PREFIX + "first:flag";
         MetadataValueTypes.learn(key, "BOOLEAN");
@@ -72,7 +83,7 @@ public class MetadataValueTypesTest {
 
     @Test
     public void testUntypedAndUnknownTypesIgnored() {
-        for (String type : new String[]{"TEXT", "DATE", "nope", ""}) {
+        for (String type : new String[]{"TEXT", "nope", ""}) {
             String key = PREFIX + "ignored:" + type;
             MetadataValueTypes.learn(key, type);
             assertNull(MetadataValueTypes.get(key), type);

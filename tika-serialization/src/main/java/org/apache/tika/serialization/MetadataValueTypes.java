@@ -27,7 +27,7 @@ import org.apache.tika.metadata.Metadata;
 import org.apache.tika.metadata.Property;
 
 /**
- * Value types of metadata keys for typed JSON output.
+ * Value types of metadata keys for typed output (JSON, and tika-grpc's v2 Document).
  * <p>
  * The {@link Property} registry knows a key only once its declaring class has loaded in this JVM.
  * A pipes parent (tika-server's {@code /rmeta}, for one) serializes metadata from parsers and
@@ -39,8 +39,10 @@ public final class MetadataValueTypes {
     // bounds what a misbehaving fork can add
     static final int MAX_LEARNED = 10_000;
 
+    // JSON output writes a DATE as a string either way; typed gRPC output makes it a timestamp
     private static final Set<Property.ValueType> TYPED = EnumSet.of(Property.ValueType.BOOLEAN,
-            Property.ValueType.INTEGER, Property.ValueType.REAL, Property.ValueType.JSON);
+            Property.ValueType.INTEGER, Property.ValueType.REAL, Property.ValueType.JSON,
+            Property.ValueType.DATE);
 
     private static final Map<String, Property.ValueType> LEARNED = new ConcurrentHashMap<>();
 

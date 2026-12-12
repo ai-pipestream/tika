@@ -1,0 +1,421 @@
+//
+// Licensed to the Apache Software Foundation (ASF) under one or more
+// contributor license agreements.  See the NOTICE file distributed with
+// this work for additional information regarding copyright ownership.
+// The ASF licenses this file to You under the Apache License, Version 2.0
+// (the "License"); you may not use this file except in compliance with
+// the License.  You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//
+
+= Tutorial: A FastWARC Parser for Tika
+:toc:
+:toclevels: 2
+
+In this tutorial we teach Tika to read web archives with a parser that runs outside Tika. The parsing is done by
+https://github.com/chatnoir-eu/chatnoir-resiliparse/tree/develop/fastwarc-grpc[fastwarc-grpc], a gRPC server
+written in Rust that streams the records of a WARC file back as it reads them. On the Tika side we write one Java
+class, list it in a service file and drop the jar into a folder. From then on, every WARC file that reaches Tika goes
+to fastwarc-grpc, and each web page in it comes back as an embedded document that Tika parses like any other: the HTML
+through Tika's HTML parser, the images through its image parsers, and so on.
+
+Nothing in Tika changes for this, and Tika never sees fastwarc-grpc's `.proto` files. The same steps work for any
+gRPC service in any language: Tika needs the service's generated Java stubs, which `protoc` writes for you, and a
+few dozen lines that say what to send and what each reply means.
+
+The finished parser is the `tika-grpc-parser-fastwarc` module in the Tika source tree, and every listing here is
+taken from it.
+
+== What You Need
+
+* JDK 17 or newer and Maven 3.9.
+* A Tika source checkout. The FastWARC module is built only when you ask for it, with `-Pfastwarc-parser`.
+* A running fastwarc-grpc 2.1.0 server on `localhost:50060`. The quickest way is the container image:
++
+[source,bash]
+----
+docker run --rm -p 50060:50060 pipestreamai/fastwarc-grpc:latest
+----
++
+or `cargo install --locked fastwarc-grpc --version 2.1.0` (it needs `protoc`) and then
+`FASTWARC_GRPC_ADDR=127.0.0.1:50060 fastwarc-grpc`.
+* https://github.com/fullstorydev/grpcurl[grpcurl] and `jq`, to try the result at the end.
+
+== How Tika Calls the Service
+
+A gRPC parser is an ordinary Tika parser. The interface `GrpcParser<ReqT, RespT>` extends Tika's `Parser`, and its
+`parse` method is already written. It opens the gRPC call, hands the document to your code to send, and hands every
+reply to your code to map. `ReqT` and `RespT` are the service's own request and reply messages; to Tika they are just
+protobuf ``Message``s.
+
+You implement five methods:
+
+[cols="1,3"]
+|===
+|Method |What it says
+
+|`types()`
+|Which media types go to the service, such as `application/warc`.
+
+|`method()`
+|Which gRPC method to call. The generated stubs describe it, so this is one line.
+
+|`target()`
+|Where the service listens, such as `localhost:50060`.
+
+|`send(stream, metadata, requests)`
+|How to turn the document into requests: one request for a unary method, or as many chunks as you like for a
+streaming one.
+
+|`map(reply, out)`
+|What one reply means: metadata on the document, text, and embedded documents.
+|===
+
+Two more have defaults you can override: `channel()`, which by default is one shared plaintext channel per target,
+and `deadlineMillis()`, which limits how long one document's call may take (five minutes unless you say otherwise).
+
+Tika takes care of the call itself. Requests go out on their own thread while replies are mapped on the parsing
+thread, and Tika asks the service for the next reply only after `map` has returned. If Tika is busy with a large
+page, the service waits, and gRPC's flow control carries that pause all the way back to the archive being sent. If
+your code throws, or the document can't be read, Tika cancels the call, so the service can stop working on it.
+
+In Tika gRPC, parsing happens in a forked JVM, so that is where your parser runs, too.
+
+== Generating the gRPC Classes
+
+The jar carries the service's generated classes, so it needs the proto files at build time. We copy them from
+fastwarc-grpc's `proto` directory, unchanged, into `src/main/proto/fastwarc/v1`. A copy pins the contract to the
+server version we tested with (2.1.0); when the server changes its messages, you update the copy and the compiler
+tells you what moved.
+
+The dependencies are the `tika-grpc-parser` module with the interface, and the protobuf and gRPC stub libraries:
+
+[source,xml,indent=0]
+----
+include::example$grpc-parser-fastwarc-pom.xml[tag=dependencies]
+----
+
+Tika's own WARC parser is a `provided` dependency, only because we reuse the metadata keys it declares. The
+https://www.xolstice.org/protobuf-maven-plugin/[protobuf-maven-plugin] runs `protoc` and the gRPC Java generator at
+build time:
+
+[source,xml,indent=0]
+----
+include::example$grpc-parser-fastwarc-pom.xml[tag=protobuf]
+----
+
+FastWARC's protos don't set `java_package`, so the classes land in the package `fastwarc.v1`. `WarcServiceGrpc`
+holds the stubs and the method descriptors, `WarcServiceOuterClass` the request and reply messages, and `Warc` the
+record metadata.
+
+== Declaring the Parser
+
+The class names the two message types:
+
+[source,java,indent=0]
+----
+include::example$grpc-parser-FastWarcParser.java[tag=class]
+----
+
+The package matters a little. When two parsers handle the same type, Tika prefers one from outside the
+`org.apache.tika` packages, so `ai.pipestream.tika.fastwarc.FastWarcParser` takes over WARC files from Tika's own
+`WARCParser` as soon as the jar is there, with no configuration.
+
+The first three methods are one-liners:
+
+[source,java,indent=0]
+----
+include::example$grpc-parser-FastWarcParser.java[tag=call]
+----
+
+`getParseWarcMethod()` comes from the generated `WarcServiceGrpc`. It tells Tika the full method name, that the call
+streams in both directions, and how to turn the messages into bytes and back. That is everything Tika needs to know
+about the service.
+
+We read the target from the environment because the parser runs in the forked JVM. The fork inherits the server's
+environment variables, but not its `-D` system properties; those only reach the fork through `pipes.forkedJvmArgs`.
+
+== Declaring the Keys
+
+Every key the parser writes is declared as a typed Tika `Property`:
+
+[source,java,indent=0]
+----
+include::example$grpc-parser-FastWarcParser.java[tag=keys]
+----
+
+The declarations are what make the output typed. When Tika gRPC builds its v2 `Document`, `fastwarc:stream-pos`
+arrives as an integer, `fastwarc:record-date` as a timestamp and `fastwarc:payload-truncated` as a boolean, not as
+strings. The server never loads your parser's classes, only the forked JVM does, so the fork reports the types of
+the keys it wrote along with the values. That report is switched on in the Tika config, see
+<<Running It in Tika gRPC>>.
+
+For everything else we use the keys Tika's `WARCParser` already writes: the WARC headers as `warc:<Header>`, the HTTP
+headers as `warc:http:<Header>`, the status as `warc:http:status`. Code that reads Tika's output doesn't need to know
+which of the two parsers ran.
+
+== Sending the Archive
+
+`ParseWarc` expects a config message first and then the archive in chunks:
+
+[source,java,indent=0]
+----
+include::example$grpc-parser-FastWarcParser.java[tag=send]
+----
+
+`requests.send` waits while the connection is full, so this loop never holds more than a couple of chunks in memory,
+however large the archive is. 256 KiB per chunk keeps the per-message overhead small without making any one message
+big.
+
+The config does the filtering on the server. A crawl archive usually has a request and a metadata record for every
+response, and we only want the responses (plus `resource` records, which carry whole files). `AUTO_DECODE_ALL` makes
+the server undo the gzip or Brotli encoding a web server applied, because Tika needs the page itself, not its
+compressed transfer form. `response_batch_size` packs up to 64 events into one gRPC message, which is cheaper when
+most records are small.
+
+== Mapping the Replies
+
+Each reply is one event, or a batch of them. A record arrives as a `record_start` with its metadata, any number of
+`payload_chunk` messages, and a `record_end`:
+
+[source,java,indent=0]
+----
+include::example$grpc-parser-FastWarcParser.java[tag=map]
+----
+
+`out.state(...)` gives us one `Record` per document. The parser instance itself is shared by every document
+Tika parses, from several threads at once, so anything that belongs to one archive lives in that state object instead
+of a field.
+
+A `record_error` is fastwarc-grpc telling us it hit something it couldn't read. A recoverable error skips some bytes
+and the stream goes on, so we note it on the archive as `warc:warning` and keep going. A record cut off by a
+non-recoverable error is incomplete, so we drop it rather than hand Tika half a page.
+
+Payload chunks are collected with `ByteString.concat`, which links the chunks together instead of copying them. A
+payload larger than `maxPayloadBytes()`, 64 MiB unless a subclass says otherwise, is cut there, and the record says so
+with `fastwarc:payload-truncated`:
+
+[source,java,indent=0]
+----
+include::example$grpc-parser-FastWarcParser.java[tag=append]
+----
+
+== Handing Records to Tika
+
+When a record ends, we turn its metadata into Tika metadata and pass its payload on as an embedded document:
+
+[source,java,indent=0]
+----
+include::example$grpc-parser-FastWarcParser.java[tag=emit]
+----
+
+`out.embedded` is where the record goes back into Tika. Tika detects the payload's type (the HTTP content type helps
+as a hint), picks a parser for it and parses it, all before `map` returns. So by the time we ask fastwarc-grpc for the
+next record, the previous page has been fully parsed, and a slow page slows down the archive instead of piling up in
+memory. Meanwhile the archive is still going up to fastwarc-grpc on another thread: records come back while the rest
+of the file is being sent.
+
+The record id names the embedded document. It is unique within an archive, where URLs are not, so the documents'
+paths are unique too. The URL stays in `warc:WARC-Target-URI`.
+
+== Registering the Parser
+
+The last piece is one line in `src/main/resources/META-INF/services/org.apache.tika.parser.Parser`:
+
+[source,text]
+----
+include::example$grpc-parser-fastwarc-services.txt[lines=17..]
+----
+
+This is the standard Java service file that Tika already uses to find its own parsers. With it in the jar, Tika finds
+`FastWarcParser` the same way it finds every other parser.
+
+== Testing It
+
+The module has two tests. `FastWarcParserTest` runs the parser against a scripted in-process `WarcService`, which
+lets it check batches, recoverable and fatal errors, and every metadata key without a real server. It also checks
+that a service failing halfway keeps the records that came before the failure, that a payload over the limit is cut
+and marked, and that the first record reaches Tika while the archive is still being sent.
+`FastWarcParserLiveTest` parses the sample archives from Tika's own WARC tests, and a generated one of 2,000 pages,
+twice: once through fastwarc-grpc and once with Tika's `WARCParser`. It checks that both find the same pages in the
+same order, with the same URLs, content types, status codes and text. It is skipped when no server is listening on
+`localhost:50060`.
+
+[source,bash]
+----
+mvn clean install -Pfastwarc-parser -pl tika-grpc-parser,tika-grpc-parser-fastwarc
+----
+
+== Running It in Tika gRPC
+
+Tika loads extra jars from the directory named by the `tika.extras.dir` system property, and hands them to its forked
+JVMs as well. Put the parser and the interface jar in one directory:
+
+[source,bash]
+----
+mkdir -p extras
+cp tika-grpc-parser/target/tika-grpc-parser-*.jar \
+   tika-grpc-parser-fastwarc/target/tika-grpc-parser-fastwarc-*.jar extras/
+----
+
+The Tika config needs one setting for the typed keys: `typedValues` makes the forked JVM send the types of the
+keys it wrote along with the values. Without it the `fastwarc:` keys arrive as strings.
+
+[source,json]
+----
+{
+  "metadata-list": {
+    "typedValues": true
+  }
+}
+----
+
+Then start Tika gRPC with that directory. The gRPC and protobuf libraries the parser needs are already part of Tika
+gRPC, so the two jars are all it takes:
+
+[source,bash]
+----
+FASTWARC_GRPC_TARGET=localhost:50060 \
+  java -Dtika.extras.dir=extras -jar tika-grpc-<version>.jar -p 50052 -c tika-config.json
+----
+
+With the Docker image, mount the directory at `/tika-extras` and point the parser at the fastwarc-grpc container:
+
+[source,bash]
+----
+docker run -p 50052:9090 -v "$(pwd)/extras:/tika-extras" \
+  -e FASTWARC_GRPC_TARGET=fastwarc:50060 apache/tika-grpc:<version>
+----
+
+Treat that directory like Tika's own `lib` directory: whatever is in it runs with the full rights of the Tika
+process.
+
+Now send a WARC file to `ParseBytes`. The bytes go in base64, which is how protobuf's JSON form writes `bytes`
+fields:
+
+[source,bash]
+----
+jq -n --arg b "$(base64 -w0 cc.warc.gz)" '{content: $b, resource_name: "cc.warc.gz"}' \
+  | grpcurl -plaintext -d @ localhost:50052 org.apache.tika.grpc.v2.TikaV2Service/ParseBytes \
+  | jq '.document | {parsers: .status.parsers_used, embedded: [.embedded[] | {path, content_type, title: .metadata.title}]}'
+----
+
+FastWARC's parser shows up in the list of parsers, and the page in the archive comes back as an embedded document,
+parsed by Tika's HTML parser:
+
+[source,json]
+----
+{
+  "parsers": [
+    "org.apache.tika.parser.DefaultParser",
+    "ai.pipestream.tika.fastwarc.FastWarcParser",
+    "org.apache.tika.parser.html.JSoupParser"
+  ],
+  "embedded": [
+    {
+      "path": "/ececb7b0-ed4d-4d27-9ae8-2676df51cf7d",
+      "content_type": "text/html; charset=UTF-8",
+      "title": "Common Crawl"
+    }
+  ]
+}
+----
+
+Each embedded document carries the record's keys with their types:
+
+[source,json]
+----
+{ "key": "fastwarc:stream-pos",   "value": { "integers":   { "values": ["0"] } } }
+{ "key": "fastwarc:record-date",  "value": { "timestamps": { "values": ["2019-12-10T10:00:01Z"] } } }
+{ "key": "warc:WARC-Target-URI",  "value": { "strings":    { "values": ["http://commoncrawl.org/"] } } }
+----
+
+`FetchAndParse` gives the same result for a file a fetcher can reach.
+
+== Streaming the Records Out
+
+`ParseBytes` answers with one message, so the whole archive's pages are in memory, in the worker and in the server,
+before the client sees any of them. For a crawl, use the streaming RPCs instead: `ParseBytesStream` takes the archive
+in chunks of any size, and `FetchAndParseStream` takes a fetch key. Both send each record as soon as Tika has parsed
+it, and the archive's `Document` last.
+
+grpcurl can send a client stream too: each JSON object on its input is one message. The first carries the header, the
+rest the bytes:
+
+[source,bash]
+----
+{ jq -cn '{header: {resource_name: "testWARC_multiple.warc.gz"}}'
+  jq -cn --arg b "$(base64 -w0 testWARC_multiple.warc.gz)" '{chunk: $b}'; } \
+  | grpcurl -plaintext -d @ localhost:50052 org.apache.tika.grpc.v2.TikaV2Service/ParseBytesStream \
+  | jq -c 'if .embedded then {embedded: .embedded.path, title: .embedded.metadata.title}
+           else {document: .document.content_type, status: .document.status.status} end'
+----
+
+[source,json]
+----
+{"embedded":"/220a24ae-f576-11ed-bd26-0242ac110002","title":"Russell County, Virginia in the Civil War"}
+{"embedded":"/fe238d2a-f578-11ed-ab47-0242ac110002","title":null}
+{"document":"application/warc+gz","status":"STATUS_SUCCESS"}
+----
+
+Nothing along the way holds more than a few records. The server writes the uploaded chunks to disk as they arrive.
+The forked JVM hands each record on as it finishes, through a small queue. The server sends it on only when the
+client has room for it, so a client that reads slowly slows the parse down rather than filling the server's memory.
+On a generated crawl of 40,000 pages (35 MB gzipped, 103 MB uncompressed), the first page reached the client within
+three seconds and the last within twenty, with the server running in a 96 MB heap. The same file through unary
+`FetchAndParse` ran a 256 MB forked JVM out of memory.
+
+== When Something Goes Wrong
+
+If fastwarc-grpc is down, the parse fails like any other failed parse. The `Document` comes back with
+`STATUS_FAILED` and the gRPC status in its errors:
+
+[source,text]
+----
+org.apache.tika.exception.TikaException: fastwarc.v1.WarcService/ParseWarc failed: UNAVAILABLE io exception
+----
+
+The same happens when the service answers with an error status, when the call runs past `deadlineMillis()`, or when
+`map` throws. In each case Tika cancels the call first, so the service stops parsing an archive nobody is reading.
+Records that were already finished are kept: on a streaming RPC the client has them already, and the `Document` that
+follows them carries the error.
+
+== A Smaller Service
+
+Most services are simpler than `ParseWarc`: one request, one reply. Tika's own tests use a toy `SectionService` that
+splits text into sections, and its parser is the whole pattern in a few lines:
+
+[source,java,indent=0]
+----
+include::example$grpc-parser-SectionsParser.java[tag=unary]
+----
+
+[source,java,indent=0]
+----
+include::example$grpc-parser-SectionsParser.java[tag=section]
+----
+
+`send` reads the document into one request, and `map` runs once with the one reply. Because `Split` is unary,
+Tika refuses a second `requests.send`, which catches the mistake of chunking a document for a method that can't take
+chunks.
+
+== Your Own Parser
+
+To put a parser in any language behind Tika:
+
+. Write the service, or take one that exists, and keep its `.proto` files.
+. Generate the Java classes in a small Maven module, as in <<Generating the gRPC Classes>>.
+. Implement `GrpcParser<YourRequest, YourReply>`: the types, the method, the target, `send` and `map`. Declare every
+  key you write as a typed `Property`.
+. List the class in `META-INF/services/org.apache.tika.parser.Parser`.
+. Put the jar and `tika-grpc-parser` into Tika's extras directory.
+
+The service owns the format, and the jar owns the mapping into Tika's metadata. Tika itself only knows that a
+`Message` goes out and a `Message` comes back.

@@ -51,6 +51,13 @@ public class TikaGrpcConfig {
      */
     public static final int INBOUND_OVERHEAD_BYTES = 1024 * 1024;
 
+    /**
+     * {@link #getStreamStallTimeoutMillis()} when it is not set: half the default pipes
+     * progress timeout, so a worker waiting on a client that stopped reading is let go
+     * before the pipes runtime counts the parse as stuck.
+     */
+    public static final long DEFAULT_STREAM_STALL_TIMEOUT_MILLIS = 60_000L;
+
     private boolean allowPerRequestConfig = false;
 
     private boolean allowComponentManagement = false;
@@ -62,6 +69,8 @@ public class TikaGrpcConfig {
     private Integer parseBytesMaxConcurrent = null;
 
     private boolean cancelRunningParse = false;
+
+    private long streamStallTimeoutMillis = DEFAULT_STREAM_STALL_TIMEOUT_MILLIS;
 
     /**
      * Loads {@link TikaGrpcConfig} from the {@code "grpc"} section of the JSON
@@ -262,5 +271,27 @@ public class TikaGrpcConfig {
 
     public void setCancelRunningParse(boolean cancelRunningParse) {
         this.cancelRunningParse = cancelRunningParse;
+    }
+
+    /**
+     * How long FetchAndParseStream and ParseBytesStream wait for a client that has stopped
+     * reading. Those calls send each embedded document as the worker finishes it, at the pace
+     * the client reads, and the worker waits while they do. After this long without room to
+     * send, the call ends with {@code RESOURCE_EXHAUSTED}, and the parse finishes without
+     * sending anything more. Keep it below {@code pipes} {@code progressTimeoutMillis}
+     * (120 s by default), or the worker is counted as stuck and restarted first.
+     *
+     * @return milliseconds; at least 1
+     */
+    public long getStreamStallTimeoutMillis() {
+        return streamStallTimeoutMillis;
+    }
+
+    public void setStreamStallTimeoutMillis(long streamStallTimeoutMillis) {
+        if (streamStallTimeoutMillis < 1) {
+            throw new IllegalArgumentException("streamStallTimeoutMillis must be at least 1, not "
+                    + streamStallTimeoutMillis);
+        }
+        this.streamStallTimeoutMillis = streamStallTimeoutMillis;
     }
 }

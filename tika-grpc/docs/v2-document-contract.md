@@ -41,6 +41,7 @@ v1. New behaviour goes into v2; v1 is frozen.
 | `status` | `STATUS_SUCCESS`, `STATUS_PARTIAL` or `STATUS_FAILED`, the raw pipes status, errors, parsers used, Tika version, elapsed time |
 | `metadata` | the Dublin Core properties most formats share, as real types: title, authors, description, keywords, languages, publishers, identifiers, created and modified as Timestamps, rights |
 | `extra` | every other metadata key, each as a list so multi-valued keys keep all their values |
+| `embedded` | the documents found inside this one (the pages of a WARC, the attachments of an email, the files in a zip), flat, in the order the recursive parse finished them; `path` says where each sits, and each has its own `content_type`, `status`, `metadata` and `extra`. `FetchAndParseStream` and `ParseBytesStream` leave it empty and send each one as its own message, before the Document |
 
 The extracted text is not in the Document yet. That is a separate step.
 
