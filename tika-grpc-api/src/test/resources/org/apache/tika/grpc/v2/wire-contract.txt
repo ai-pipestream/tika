@@ -30,6 +30,7 @@ message org.apache.tika.grpc.v2.Document
   field 6 origin org.apache.tika.grpc.v2.SourceOrigin
   field 20 metadata org.apache.tika.grpc.v2.DocumentMetadata
   field 21 extra repeated org.apache.tika.grpc.v2.MetadataField
+  field 30 embedded repeated org.apache.tika.grpc.v2.EmbeddedDocument
 message org.apache.tika.grpc.v2.DocumentMetadata
   field 1 title string
   field 2 authors repeated string
@@ -41,6 +42,13 @@ message org.apache.tika.grpc.v2.DocumentMetadata
   field 10 created google.protobuf.Timestamp
   field 11 modified google.protobuf.Timestamp
   field 20 rights string
+message org.apache.tika.grpc.v2.EmbeddedDocument
+  field 1 path string
+  field 2 content_type string
+  field 3 origin org.apache.tika.grpc.v2.SourceOrigin
+  field 4 status org.apache.tika.grpc.v2.ParseStatus
+  field 5 metadata org.apache.tika.grpc.v2.DocumentMetadata
+  field 6 extra repeated org.apache.tika.grpc.v2.MetadataField
 message org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest
   field 1 fetcher_id string
   field 2 fetch_key string
@@ -71,6 +79,17 @@ message org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingRequest
 message org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingResponse
   field 1 fetch_key string
   field 2 document org.apache.tika.grpc.v2.Document
+message org.apache.tika.grpc.v2.FetchAndParseStreamRequest
+  field 1 fetcher_id string
+  field 2 fetch_key string
+  field 3 additional_fetch_config_json string
+  reserved 4
+  field 5 parse_context_json string
+  reserved-name emitter_id
+message org.apache.tika.grpc.v2.FetchAndParseStreamResponse
+  field 1 fetch_key string
+  field 2 document org.apache.tika.grpc.v2.Document oneof=part
+  field 3 embedded org.apache.tika.grpc.v2.EmbeddedDocument oneof=part
 message org.apache.tika.grpc.v2.IntegerValues
   field 1 values repeated int64
 message org.apache.tika.grpc.v2.MetadataField
@@ -84,6 +103,14 @@ message org.apache.tika.grpc.v2.MetadataValue
   field 5 timestamps org.apache.tika.grpc.v2.TimestampValues oneof=values
 message org.apache.tika.grpc.v2.NumberValues
   field 1 values repeated double
+message org.apache.tika.grpc.v2.ParseBytesHeader
+  field 1 correlation_id string
+  field 2 resource_name string
+  field 3 source_uri string
+  field 4 effective_uri string
+  field 5 base_uri string
+  field 6 truncated bool
+  field 7 parse_context_json string
 message org.apache.tika.grpc.v2.ParseBytesRequest
   field 1 correlation_id string
   field 2 content bytes
@@ -96,6 +123,13 @@ message org.apache.tika.grpc.v2.ParseBytesRequest
 message org.apache.tika.grpc.v2.ParseBytesResponse
   field 1 correlation_id string
   field 2 document org.apache.tika.grpc.v2.Document
+message org.apache.tika.grpc.v2.ParseBytesStreamRequest
+  field 1 header org.apache.tika.grpc.v2.ParseBytesHeader oneof=kind
+  field 2 chunk bytes oneof=kind
+message org.apache.tika.grpc.v2.ParseBytesStreamResponse
+  field 1 correlation_id string
+  field 2 document org.apache.tika.grpc.v2.Document oneof=part
+  field 3 embedded org.apache.tika.grpc.v2.EmbeddedDocument oneof=part
 message org.apache.tika.grpc.v2.ParseStatus
   field 1 status org.apache.tika.grpc.v2.ParseStatus.Status
   field 2 fetch_parse_time_ms int64
@@ -120,4 +154,6 @@ service org.apache.tika.grpc.v2.TikaV2Service
   rpc FetchAndParse org.apache.tika.grpc.v2.FetchAndParseRequest -> org.apache.tika.grpc.v2.FetchAndParseResponse
   rpc FetchAndParseBiDirectionalStreaming stream org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest -> stream org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingResponse
   rpc FetchAndParseServerSideStreaming org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingRequest -> stream org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingResponse
+  rpc FetchAndParseStream org.apache.tika.grpc.v2.FetchAndParseStreamRequest -> stream org.apache.tika.grpc.v2.FetchAndParseStreamResponse
   rpc ParseBytes org.apache.tika.grpc.v2.ParseBytesRequest -> org.apache.tika.grpc.v2.ParseBytesResponse
+  rpc ParseBytesStream stream org.apache.tika.grpc.v2.ParseBytesStreamRequest -> stream org.apache.tika.grpc.v2.ParseBytesStreamResponse

@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
@@ -58,6 +59,7 @@ import org.apache.tika.pipes.api.fetcher.FetchKey;
 import org.apache.tika.pipes.api.fetcher.Fetcher;
 import org.apache.tika.pipes.api.fetcher.FetcherFactory;
 import org.apache.tika.pipes.api.pipesiterator.PipesIteratorFactory;
+import org.apache.tika.pipes.core.EmbeddedResultListener;
 import org.apache.tika.pipes.core.EmitStrategy;
 import org.apache.tika.pipes.core.EmitStrategyConfig;
 import org.apache.tika.pipes.core.Lease;
@@ -604,6 +606,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         long fetchParseTimeMs = (System.nanoTime() - fetchParseStart) / 1_000_000L;
         Map<String, String> fields = new LinkedHashMap<>();
         Metadata primary = null;
+        List<Metadata> embedded = List.of();
         if (pipesResult.emitData() != null && pipesResult.emitData().getMetadataList() != null) {
             for (Metadata metadata : pipesResult.emitData().getMetadataList()) {
                 for (String name : metadata.names()) {
@@ -613,8 +616,10 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
                     }
                 }
             }
-            if (!pipesResult.emitData().getMetadataList().isEmpty()) {
-                primary = pipesResult.emitData().getMetadataList().get(0);
+            List<Metadata> list = pipesResult.emitData().getMetadataList();
+            if (!list.isEmpty()) {
+                primary = list.get(0);
+                embedded = list.subList(1, list.size());
             }
         }
         String errorMessage = null;
@@ -629,6 +634,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
                 diagnostic(pipesResult, exceptionReportingConfigured),
                 fields,
                 primary,
+                embedded,
                 fetchParseTimeMs);
     }
 
@@ -761,6 +767,71 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         return stageAndParse(bounded, resourceNameHint, requestContext, dispatch);
     }
 
+    /**
+     * Takes one of the {@code parseBytesMaxConcurrent} places for a ParseBytesStream
+     * request, whose size is known only once its chunks are in. The caller checks the size
+     * against {@code parseBytesMaxContentBytes} as the chunks arrive.
+     *
+     * @throws ParseBytesBusyException when no place is free
+     */
+    ParseBytesPermit admitParseBytesStream() {
+        if (!parseBytesAdmission.tryAcquire()) {
+            throw new ParseBytesBusyException();
+        }
+        return new ParseBytesPermit(parseBytesAdmission);
+    }
+
+    /** See {@link TikaGrpcConfig#getStreamStallTimeoutMillis()}. */
+    long streamStallTimeoutMillis() {
+        return tikaGrpcConfig == null ? TikaGrpcConfig.DEFAULT_STREAM_STALL_TIMEOUT_MILLIS
+                : tikaGrpcConfig.getStreamStallTimeoutMillis();
+    }
+
+    /**
+     * Parses a ParseBytesStream upload, whose content is already in its spool file, and hands
+     * each embedded document to {@code listener} as the forked worker finishes it. The
+     * outcome's embedded list holds only what the worker did not stream.
+     *
+     * @return {@code null} when the thread was interrupted or {@code dispatch} refused
+     */
+    ParseBytesOutcome parseUpload(ParseBytesSpool.Upload upload, String resourceNameHint,
+                                  ParseContext requestContext, Dispatch dispatch,
+                                  EmbeddedResultListener listener) {
+        Metadata tikaMetadata = new Metadata();
+        if (resourceNameHint != null && !resourceNameHint.isBlank()) {
+            tikaMetadata.set(TikaCoreProperties.RESOURCE_NAME_KEY, resourceNameHint.trim());
+        }
+        long fetchParseStart = System.nanoTime();
+        ParseContext parseContext = requestContext == null ? new ParseContext() : requestContext;
+        parseContext.set(EmitStrategyConfig.class,
+                new EmitStrategyConfig(EmitStrategy.PASSBACK_ALL));
+        parseContext.set(EmbeddedResultListener.class, listener);
+        FetchKey fetchKey = upload.fetchKey();
+        try {
+            FetchParseOutcome outcome = executeTuple(new FetchEmitTuple(
+                    fetchKey.getFetchKey(),
+                    fetchKey,
+                    new EmitKey(),
+                    tikaMetadata,
+                    parseContext,
+                    FetchEmitTuple.ON_PARSE_EXCEPTION.SKIP), fetchParseStart, dispatch);
+            if (outcome == null) {
+                return null;
+            }
+            return new ParseBytesOutcome(
+                    ParseBytesSpool.scrub(outcome.primary(), resourceNameHint),
+                    outcome.embedded(),
+                    outcome.status(),
+                    spool.scrub(outcome.diagnostic()),
+                    outcome.fetchParseTimeMs());
+        } catch (PipesException | IOException e) {
+            throw new RuntimeException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+    }
+
     /** One of the {@code parseBytesMaxConcurrent} places; closing it again does nothing. */
     static final class ParseBytesPermit implements AutoCloseable {
         private final Semaphore admission;
@@ -810,6 +881,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
             }
             return new ParseBytesOutcome(
                     payload.scrub(outcome.primary()),
+                    outcome.embedded(),
                     outcome.status(),
                     spool.scrub(outcome.diagnostic()),
                     outcome.fetchParseTimeMs());
@@ -879,8 +951,12 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
      * worker returned no metadata. {@code diagnostic} is the outcome's diagnostic with the
      * spool directory taken out, or {@code null}.
      */
-    record ParseBytesOutcome(Metadata primary, String status, String diagnostic,
-                             long fetchParseTimeMs) {
+    record ParseBytesOutcome(Metadata primary, List<Metadata> embedded, String status,
+                             String diagnostic, long fetchParseTimeMs) {
+        ParseBytesOutcome(Metadata primary, String status, String diagnostic,
+                          long fetchParseTimeMs) {
+            this(primary, List.of(), status, diagnostic, fetchParseTimeMs);
+        }
     }
 
     /**
@@ -908,7 +984,13 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
             String diagnostic,
             Map<String, String> fields,
             Metadata primary,
+            List<Metadata> embedded,
             long fetchParseTimeMs) {
+        FetchParseOutcome(String fetchKey, String status, String errorMessage, String diagnostic,
+                          Map<String, String> fields, Metadata primary, long fetchParseTimeMs) {
+            this(fetchKey, status, errorMessage, diagnostic, fields, primary, List.of(),
+                    fetchParseTimeMs);
+        }
     }
 
     @SuppressWarnings("raw")

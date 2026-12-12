@@ -52,6 +52,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.apache.tika.digest.DigestDef;
 import org.apache.tika.grpc.v2.Document;
 import org.apache.tika.grpc.v2.DocumentMetadata;
+import org.apache.tika.grpc.v2.EmbeddedDocument;
 import org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingRequest;
 import org.apache.tika.grpc.v2.FetchAndParseBiDirectionalStreamingResponse;
 import org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingRequest;
@@ -253,6 +254,16 @@ class TikaGrpcV1V2ParityTest {
             if (!VOLATILE.contains(field.getKey())) {
                 builder.addExtra(field);
             }
+        }
+        builder.clearEmbedded();
+        for (EmbeddedDocument embedded : document.getEmbeddedList()) {
+            EmbeddedDocument.Builder child = embedded.toBuilder().clearExtra();
+            for (MetadataField field : embedded.getExtraList()) {
+                if (!VOLATILE.contains(field.getKey())) {
+                    child.addExtra(field);
+                }
+            }
+            builder.addEmbedded(child);
         }
         return builder.build();
     }

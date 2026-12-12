@@ -558,6 +558,9 @@ public class PipesClient implements Closeable {
                     case INTERMEDIATE_RESULT:
                         intermediateResult.set(JsonPipesIpc.fromBytes(msg.payload(), Metadata.class));
                         break;
+                    case EMBEDDED_RESULT:
+                        deliverEmbedded(t, msg.payload());
+                        break;
                     case WORKING:
                         // No-op: receiving anything at all -- including this heartbeat --
                         // is what keeps the blocking read below from hitting SO_TIMEOUT.
@@ -600,7 +603,8 @@ public class PipesClient implements Closeable {
                 return buildFatalResult(t.getId(), t.getEmitKey(),
                         PipesResult.RESULT_STATUS.PAYLOAD_LIMIT_EXCEEDED,
                         intermediateResult.get(), ExceptionUtils.format(e, pipesConfig.getDefaultExceptionReporting()));
-            } catch (SecurityException e) {
+            } catch (SecurityException | InterruptedException e) {
+                // an interrupt here comes from an embedded result listener waiting for room
                 throw e;
             } catch (Exception e) {
                 LOG.warn("clientId={} - crash while waiting for server", pipesClientId, e);
@@ -617,6 +621,29 @@ public class PipesClient implements Closeable {
                 closeConnection();
                 return buildFatalResult(t.getId(), t.getEmitKey(), status, intermediateResult.get(),
                         ExceptionUtils.format(e, pipesConfig.getDefaultExceptionReporting()));
+            }
+        }
+    }
+
+    /**
+     * Hands one embedded document to the tuple's {@link EmbeddedResultListener}. A listener
+     * that throws loses that document, not the parse: the frames that follow still have to be
+     * read.
+     */
+    private void deliverEmbedded(FetchEmitTuple t, byte[] payload)
+            throws IOException, InterruptedException {
+        EmitDataImpl emitData = JsonPipesIpc.fromBytes(payload, EmitDataImpl.class);
+        EmbeddedResultListener listener = t.getParseContext() == null
+                ? null : t.getParseContext().get(EmbeddedResultListener.class);
+        if (listener == null || emitData.getMetadataList() == null) {
+            return;
+        }
+        for (Metadata embedded : emitData.getMetadataList()) {
+            try {
+                listener.onEmbedded(embedded);
+            } catch (RuntimeException e) {
+                LOG.warn("clientId={}: embedded result listener failed for id={}", pipesClientId,
+                        t.getId(), e);
             }
         }
     }

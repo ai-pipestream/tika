@@ -39,7 +39,12 @@ public enum PipesMessageType {
     FINISHED(0x09, true, -1),
     OOM(0x0A, true, 18),
     TIMEOUT(0x0B, true, 17),
-    UNSPECIFIED_CRASH(0x0C, true, 19);
+    UNSPECIFIED_CRASH(0x0C, true, 19),
+    /**
+     * One embedded document, when the request asked for them one at a time. No ACK: the
+     * socket's own flow control holds the worker back when the client reads slowly.
+     */
+    EMBEDDED_RESULT(0x0D, false, -1);
 
     private final int wireByte;
     private final boolean requiresAck;

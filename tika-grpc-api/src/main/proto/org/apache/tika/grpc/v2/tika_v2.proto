@@ -38,15 +38,30 @@ service TikaV2Service {
   // One response for each request on the stream.
   rpc FetchAndParseBiDirectionalStreaming(stream FetchAndParseBiDirectionalStreamingRequest)
       returns (stream FetchAndParseBiDirectionalStreamingResponse) {}
+  // FetchAndParse that sends each embedded document as soon as the parse finishes it,
+  // then the Document last, with embedded left empty. A WARC's records reach the client
+  // while the rest of the file is still being parsed. Errors are the same as
+  // FetchAndParse's; a call that fails after embedded documents were sent ends with the
+  // error and no Document.
+  rpc FetchAndParseStream(FetchAndParseStreamRequest)
+      returns (stream FetchAndParseStreamResponse) {}
 
   // Parses the bytes sent in the request, without a fetcher, and returns the same
   // Document as FetchAndParse.
   rpc ParseBytes(ParseBytesRequest) returns (ParseBytesResponse) {}
+
+  // ParseBytes as a stream both ways, so neither the content nor the reply has to fit
+  // one message: send the header, then the content in chunks of any size, then close.
+  // The server writes the chunks to disk as they arrive. The reply is one message for
+  // each embedded document, sent as soon as the parse finishes it, then the Document
+  // last, with embedded left empty. Errors are the same as ParseBytes'.
+  rpc ParseBytesStream(stream ParseBytesStreamRequest)
+      returns (stream ParseBytesStreamResponse) {}
 }
 
 // Each RPC has its own request and response message so it can change on its own. Today
-// the three requests carry the same fields under the same numbers, and so do the three
-// responses.
+// the four FetchAndParse requests carry the same fields under the same numbers, and so
+// do the first three responses.
 
 message FetchAndParseRequest {
   // ID of a fetcher previously saved through the v1 Tika service.
@@ -99,6 +114,28 @@ message FetchAndParseBiDirectionalStreamingResponse {
   Document document = 2;
 }
 
+message FetchAndParseStreamRequest {
+  // ID of a fetcher previously saved through the v1 Tika service.
+  string fetcher_id = 1;
+  string fetch_key = 2;
+  string additional_fetch_config_json = 3;
+  // v2 returns the Document and never sends it to an emitter.
+  reserved 4;
+  reserved "emitter_id";
+  // Optional JSON object to configure the ParseContext for this request.
+  string parse_context_json = 5;
+}
+
+message FetchAndParseStreamResponse {
+  string fetch_key = 1;
+  oneof part {
+    // Last: the Document, with embedded left empty.
+    Document document = 2;
+    // First, each embedded document, in the order the parse finishes them.
+    EmbeddedDocument embedded = 3;
+  }
+}
+
 message ParseBytesRequest {
   // The caller's id for this request, returned unchanged as Document.id and
   // ParseBytesResponse.correlation_id.
@@ -129,4 +166,35 @@ message ParseBytesRequest {
 message ParseBytesResponse {
   string correlation_id = 1;
   Document document = 2;
+}
+
+message ParseBytesStreamRequest {
+  oneof kind {
+    // First, exactly once.
+    ParseBytesHeader header = 1;
+    // Then the content, in order. Together at most the server's
+    // parseBytesMaxContentBytes.
+    bytes chunk = 2;
+  }
+}
+
+// Everything a ParseBytesRequest carries except the content, with the same meaning.
+message ParseBytesHeader {
+  string correlation_id = 1;
+  string resource_name = 2;
+  string source_uri = 3;
+  string effective_uri = 4;
+  string base_uri = 5;
+  bool truncated = 6;
+  string parse_context_json = 7;
+}
+
+message ParseBytesStreamResponse {
+  string correlation_id = 1;
+  oneof part {
+    // Last: the Document, with embedded left empty.
+    Document document = 2;
+    // First, each embedded document, in the order the parse finishes them.
+    EmbeddedDocument embedded = 3;
+  }
 }

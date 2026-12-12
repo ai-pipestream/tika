@@ -1,0 +1,1 @@
+../../../../tika-grpc-parser/src/test/java/org/example/sections/SectionsParser.java

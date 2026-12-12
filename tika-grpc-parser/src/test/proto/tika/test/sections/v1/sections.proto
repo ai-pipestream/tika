@@ -1,0 +1,50 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+// A toy service for the GrpcParser tests: it splits a text document into
+// sections at lines that start with "# ".
+syntax = "proto3";
+
+package tika.test.sections.v1;
+
+option java_multiple_files = true;
+option java_package = "org.example.sections.v1";
+
+service SectionService {
+  // The whole document in one request, every section in one reply.
+  rpc Split(SplitRequest) returns (SplitResponse);
+  // The document in chunks; each section comes back as soon as it is complete.
+  rpc SplitStream(stream SplitStreamRequest) returns (stream Section);
+}
+
+message SplitRequest {
+  bytes text = 1;
+}
+
+message SplitResponse {
+  repeated Section sections = 1;
+}
+
+message SplitStreamRequest {
+  bytes chunk = 1;
+}
+
+message Section {
+  string heading = 1;
+  string body = 2;
+  int32 words = 3;
+}

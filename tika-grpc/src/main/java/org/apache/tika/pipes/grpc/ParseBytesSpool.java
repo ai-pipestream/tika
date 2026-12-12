@@ -16,17 +16,23 @@
  */
 package org.apache.tika.pipes.grpc;
 
+import java.io.BufferedOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Stream;
 
+import com.google.protobuf.ByteString;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -158,6 +164,23 @@ final class ParseBytesSpool {
         return new Payload(tis, routed, fetchKey, hint);
     }
 
+    /**
+     * Starts one streamed request's content: a spool file its chunks are written to as they
+     * arrive, so the server never holds the whole content. Closing the upload deletes it.
+     *
+     * @throws IllegalStateException if the spool has been released
+     */
+    Upload newUpload() throws IOException {
+        Path file = createSpoolFile();
+        try {
+            return new Upload(file);
+        } catch (IOException | RuntimeException e) {
+            deleteQuietly(file);
+            spoolFileClosed();
+            throw e;
+        }
+    }
+
     private synchronized Path createSpoolFile() throws IOException {
         if (released) {
             throw new IllegalStateException("the ParseBytes spool has been released");
@@ -224,31 +247,9 @@ final class ParseBytesSpool {
             return fetchKey;
         }
 
-        /**
-         * Copies {@code parsed} without what the spool file adds: its path under
-         * {@link TikaCoreProperties#SOURCE_PATH}, and its name as the resource name when the
-         * caller sent none. Returns {@code null} for {@code null}, which means the forked pipes
-         * worker returned no metadata.
-         */
+        /** See {@link ParseBytesSpool#scrub(Metadata, String)}. */
         Metadata scrub(Metadata parsed) {
-            if (parsed == null) {
-                return null;
-            }
-            Metadata copy = new Metadata();
-            String sourcePath = TikaCoreProperties.SOURCE_PATH.getName();
-            String resourceName = TikaCoreProperties.RESOURCE_NAME_KEY.getName();
-            boolean dropResourceName = resourceNameHint.isEmpty();
-            for (String name : parsed.names()) {
-                if (name.equals(sourcePath) || (dropResourceName && name.equals(resourceName))) {
-                    continue;
-                }
-                for (String value : parsed.getValues(name)) {
-                    // addTrusted: plain writes refuse reserved keys such as the parser chain
-                    // and the digest.
-                    copy.addTrusted(name, value);
-                }
-            }
-            return copy;
+            return ParseBytesSpool.scrub(parsed, resourceNameHint);
         }
 
         /** Deletes the spool file, if any. Closing it again does nothing. */
@@ -268,6 +269,108 @@ final class ParseBytesSpool {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * Copies {@code parsed} without what a spool file adds: its path under
+     * {@link TikaCoreProperties#SOURCE_PATH}, and its name as the resource name when the
+     * caller sent none ({@code resourceNameHint} blank). Returns {@code null} for
+     * {@code null}, which means the forked pipes worker returned no metadata.
+     */
+    static Metadata scrub(Metadata parsed, String resourceNameHint) {
+        if (parsed == null) {
+            return null;
+        }
+        Metadata copy = new Metadata();
+        String sourcePath = TikaCoreProperties.SOURCE_PATH.getName();
+        String resourceName = TikaCoreProperties.RESOURCE_NAME_KEY.getName();
+        boolean dropResourceName = resourceNameHint == null || resourceNameHint.isBlank();
+        for (String name : parsed.names()) {
+            if (name.equals(sourcePath) || (dropResourceName && name.equals(resourceName))) {
+                continue;
+            }
+            for (String value : parsed.getValues(name)) {
+                // addTrusted: plain writes refuse reserved keys such as the parser chain
+                // and the digest.
+                copy.addTrusted(name, value);
+            }
+        }
+        return copy;
+    }
+
+    /**
+     * One streamed request's content, written to a spool file chunk by chunk and hashed on
+     * the way, so neither the bytes nor a second read of them is needed afterwards.
+     */
+    final class Upload implements AutoCloseable {
+        private final Path file;
+        private final OutputStream out;
+        private final MessageDigest sha256;
+        private final AtomicBoolean closed = new AtomicBoolean();
+        private long size;
+        private String digest;
+
+        private Upload(Path file) throws IOException {
+            try {
+                this.sha256 = MessageDigest.getInstance("SHA-256");
+            } catch (NoSuchAlgorithmException e) {
+                // Every JVM must provide SHA-256.
+                throw new IllegalStateException(e);
+            }
+            this.file = file;
+            this.out = new BufferedOutputStream(Files.newOutputStream(file), 64 * 1024);
+        }
+
+        /** Appends {@code chunk}. Its bytes are written as protobuf holds them, not copied. */
+        void write(ByteString chunk) throws IOException {
+            if (digest != null) {
+                throw new IllegalStateException("the upload is finished");
+            }
+            chunk.writeTo(out);
+            chunk.asReadOnlyByteBufferList().forEach(sha256::update);
+            size += chunk.size();
+        }
+
+        /** Bytes written so far. */
+        long size() {
+            return size;
+        }
+
+        /**
+         * Closes the file for writing and returns the content's SHA-256 as lowercase hex. The
+         * file stays until the upload is closed.
+         */
+        String finish() throws IOException {
+            if (digest == null) {
+                out.close();
+                digest = HexFormat.of().formatHex(sha256.digest());
+            }
+            return digest;
+        }
+
+        Path path() {
+            return file;
+        }
+
+        /** Where the forked worker reads the file: the spool fetcher and the file's name. */
+        FetchKey fetchKey() {
+            return new FetchKey(fetcherId, file.getFileName().toString());
+        }
+
+        /** Deletes the file. Closing it again does nothing. */
+        @Override
+        public void close() {
+            if (closed.getAndSet(true)) {
+                return;
+            }
+            try {
+                out.close();
+            } catch (IOException e) {
+                LOG.debug("Could not close {}", file, e);
+            }
+            deleteQuietly(file);
+            spoolFileClosed();
         }
     }
 
