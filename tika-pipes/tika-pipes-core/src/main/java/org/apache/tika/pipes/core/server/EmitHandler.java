@@ -23,6 +23,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
@@ -355,6 +356,19 @@ class EmitHandler {
                 target.addTrusted(n, val);
             }
         }
+    }
+
+    /**
+     * {@link #prepare}'s inference and metadata filter for one embedded document that is sent
+     * on its own. Returns what the filter left, or {@code null} when it dropped the document.
+     */
+    Metadata prepareEmbedded(Metadata embedded, ParseContext parseContext) {
+        List<Metadata> one = new ArrayList<>(1);
+        one.add(embedded);
+        MetadataListAndEmbeddedBytes parseData = new MetadataListAndEmbeddedBytes(one, null);
+        runTextInference(parseData, parseContext);
+        filterMetadata(parseData, parseContext);
+        return one.isEmpty() ? null : one.get(0);
     }
 
     /** The TEXT inference stage: before the filters so they shape its output; not for CONTENT_ONLY, whose filter would drop it. */

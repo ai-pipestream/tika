@@ -157,6 +157,10 @@ public record PipesMessage(PipesMessageType type, byte[] payload) {
         return new PipesMessage(PipesMessageType.INTERMEDIATE_RESULT, payload);
     }
 
+    public static PipesMessage embeddedResult(byte[] payload) {
+        return new PipesMessage(PipesMessageType.EMBEDDED_RESULT, payload);
+    }
+
     public static PipesMessage startupFailed(byte[] payload) {
         return new PipesMessage(PipesMessageType.STARTUP_FAILED, payload);
     }

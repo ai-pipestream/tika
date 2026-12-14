@@ -766,6 +766,12 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         return stageAndParse(bounded, resourceNameHint, requestContext, dispatch);
     }
 
+    /** See {@link TikaGrpcConfig#getStreamStallTimeoutMillis()}. */
+    long streamStallTimeoutMillis() {
+        return tikaGrpcConfig == null ? TikaGrpcConfig.DEFAULT_STREAM_STALL_TIMEOUT_MILLIS
+                : tikaGrpcConfig.getStreamStallTimeoutMillis();
+    }
+
     /** One of the {@code parseBytesMaxConcurrent} places; closing it again does nothing. */
     static final class ParseBytesPermit implements AutoCloseable {
         private final Semaphore admission;

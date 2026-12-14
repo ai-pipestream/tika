@@ -31,8 +31,9 @@ Put this jar and `tika-grpc-parser` in the `tika.extras.dir` directory, set
 `metadata-list.typedValues` to get the `fastwarc:` keys typed. The protos in
 `src/main/proto` are copied unchanged from fastwarc-grpc.
 
-Each record reaches Tika as soon as fastwarc-grpc has parsed it, while the rest of
-the archive is still on its way. One record's payload is held at a time, up to
-`maxPayloadBytes()` (64 MiB); override it in a subclass to change the cut.
+Through tika-grpc's `FetchAndParseStream`, each record reaches
+the client as soon as it is parsed, while the rest of the archive is still on its
+way. One record's payload is held at a time, up to `maxPayloadBytes()` (64 MiB);
+override it in a subclass to change the cut.
 
 Walkthrough: `docs/modules/ROOT/pages/using-tika/grpc/grpc-parsers.adoc`.

@@ -219,8 +219,12 @@ class ParseHandler {
         //Intentionally do not add the metadata filter here!
         //We need to let stacktraces percolate
         // Embedded limits are now configured via EmbeddedLimits in ParseContext
-        RecursiveParserWrapperHandler handler = new RecursiveParserWrapperHandler(
-                contentHandlerFactory);
+        // UNPACK maps its stored bytes to the whole list by embedded id, so only RMETA streams
+        EmbeddedStream embeddedStream = parseContext.get(ParseMode.class) == ParseMode.RMETA
+                ? parseContext.get(EmbeddedStream.class) : null;
+        RecursiveParserWrapperHandler handler = embeddedStream == null
+                ? new RecursiveParserWrapperHandler(contentHandlerFactory)
+                : new EmbeddedStream.Handler(contentHandlerFactory, embeddedStream);
 
         long start = System.currentTimeMillis();
 

@@ -229,12 +229,13 @@ public class ConnectionHandler implements Runnable, Closeable {
                             tCtxMergeNanos = System.nanoTime() - ctxStart;
 
                             PipesWorker pipesWorker = createPipesWorker(intermediateResult, fetchEmitTuple,
-                                    mergedContext, countDownLatch);
+                                    mergedContext, countDownLatch, pipesRequest.isStreamEmbedded());
                             tLastWorker = pipesWorker;
                             tSubmitAtNanos = System.nanoTime();
                             executorCompletionService.submit(pipesWorker);
 
-                            loopUntilDone(fetchEmitTuple, mergedContext, intermediateResult, countDownLatch, parseTimeout);
+                            loopUntilDone(fetchEmitTuple, mergedContext, intermediateResult, countDownLatch, parseTimeout,
+                                    mergedContext.get(EmbeddedStream.class));
                             logTiming(fetchEmitTuple.getId());
                         } catch (PresetNotFoundException e) {
                             // caller error, not a server fault: answer it and keep serving
@@ -303,7 +304,7 @@ public class ConnectionHandler implements Runnable, Closeable {
 
     private PipesWorker createPipesWorker(ArrayBlockingQueue<Metadata> intermediateResult,
                                           FetchEmitTuple fetchEmitTuple, ParseContext mergedContext,
-                                          CountDownLatch countDownLatch) {
+                                          CountDownLatch countDownLatch, boolean streamEmbedded) {
         TaskLeases leases = new TaskLeases(resources.getFetcherManager(),
                 resources.getEmitterManager());
         FetchHandler fetchHandler = new FetchHandler(resources.getFetcherManager(), leases);
@@ -315,6 +316,10 @@ public class ConnectionHandler implements Runnable, Closeable {
         EmitHandler emitHandler = new EmitHandler(resources.getDefaultMetadataFilter(),
                 resources.getInferenceDispatcher(), resources.getEmitStrategy(),
                 resources.getEmitterManager(), leases, threshold);
+        if (streamEmbedded) {
+            mergedContext.set(EmbeddedStream.class, new EmbeddedStream(mergedContext,
+                    embedded -> emitHandler.prepareEmbedded(embedded, mergedContext)));
+        }
         return new PipesWorker(fetchEmitTuple, mergedContext, resources.getAutoDetectParser(),
                 leases, fetchHandler, parseHandler, emitHandler,
                 resources.getDefaultMetadataWriteLimiterFactory(), pipesConfig.getParseMode());
@@ -323,7 +328,8 @@ public class ConnectionHandler implements Runnable, Closeable {
     private void loopUntilDone(FetchEmitTuple fetchEmitTuple, ParseContext mergedContext,
                                ArrayBlockingQueue<Metadata> intermediateResult,
                                CountDownLatch countDownLatch,
-                               ParseTimeout parseTimeout) throws InterruptedException, IOException {
+                               ParseTimeout parseTimeout,
+                               EmbeddedStream embeddedStream) throws InterruptedException, IOException {
         // nanoTime: watchdog deadlines and heartbeat pacing must be immune to wall-clock steps
         long startNanos = System.nanoTime();
         TimeoutLimits limits = TimeoutLimits.get(mergedContext);
@@ -359,9 +365,25 @@ public class ConnectionHandler implements Runnable, Closeable {
                 }
             }
 
+            // Pass on embedded documents as the parse finishes them. While they come, wait
+            // on the queue rather than on the task, or each one would cost a full poll.
+            long taskWaitMillis = 100;
+            if (embeddedStream != null && wroteIntermediateResult) {
+                Metadata embedded = embeddedStream.poll(100, TimeUnit.MILLISECONDS);
+                if (embedded != null) {
+                    clientGone = writeEmbedded(fetchEmitTuple.getId(), embedded, clientGone);
+                    taskWaitMillis = 0;
+                }
+            }
+
             // Check for task completion
-            Future<PipesResult> future = executorCompletionService.poll(100, TimeUnit.MILLISECONDS);
+            Future<PipesResult> future = executorCompletionService.poll(taskWaitMillis, TimeUnit.MILLISECONDS);
             if (future != null) {
+                // the parse has ended, so whatever is still queued goes out before the result
+                for (Metadata embedded = embeddedStream == null ? null : embeddedStream.poll();
+                        embedded != null; embedded = embeddedStream.poll()) {
+                    clientGone = writeEmbedded(fetchEmitTuple.getId(), embedded, clientGone);
+                }
                 tHandoffNanos = System.nanoTime() - tSubmitAtNanos
                         - (tLastWorker == null ? 0 : Math.max(0, tLastWorker.getWallNanos()));
                 PipesResult pipesResult = null;
@@ -415,6 +437,21 @@ public class ConnectionHandler implements Runnable, Closeable {
             if (checkProgressTimeout(parseTimeout, progressTimeoutMillis, fetchEmitTuple.getId())) {
                 return;
             }
+        }
+    }
+
+    /** Writes one embedded document unless the client is gone; returns whether it is. */
+    private boolean writeEmbedded(String id, Metadata embedded, boolean clientGone) {
+        if (clientGone) {
+            return true;
+        }
+        try {
+            protocolIO.writeEmbedded(id, embedded);
+            return false;
+        } catch (IOException e) {
+            LOG.debug("handlerId={}: client gone (writing an embedded document); keeping the "
+                    + "worker under its timeout so a runaway parse is reclaimed", handlerId);
+            return true;
         }
     }
 

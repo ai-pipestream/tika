@@ -501,12 +501,14 @@ public class PipesServer implements AutoCloseable {
                             break; // unreachable after handleCrash/exit, but needed for compilation
                         }
 
-                        PipesWorker pipesWorker = getPipesWorker(intermediateResult, fetchEmitTuple, mergedContext, countDownLatch);
+                        PipesWorker pipesWorker = getPipesWorker(intermediateResult, fetchEmitTuple, mergedContext, countDownLatch,
+                                pipesRequest.isStreamEmbedded());
                         tLastWorker = pipesWorker;
                         tSubmitAtNanos = System.nanoTime();
                         executorCompletionService.submit(pipesWorker);
                         try {
-                            loopUntilDone(fetchEmitTuple, mergedContext, executorCompletionService, intermediateResult, countDownLatch, parseTimeout);
+                            loopUntilDone(fetchEmitTuple, mergedContext, executorCompletionService, intermediateResult, countDownLatch, parseTimeout,
+                                    mergedContext.get(EmbeddedStream.class));
                             logTiming(fetchEmitTuple.getId());
                         } catch (Throwable t) {
                             if (t instanceof Error) {
@@ -542,7 +544,8 @@ public class PipesServer implements AutoCloseable {
     }
 
     private PipesWorker getPipesWorker(ArrayBlockingQueue<Metadata> intermediateResult, FetchEmitTuple fetchEmitTuple,
-                                        ParseContext mergedContext, CountDownLatch countDownLatch) {
+                                        ParseContext mergedContext, CountDownLatch countDownLatch,
+                                        boolean streamEmbedded) {
         TaskLeases leases = new TaskLeases(fetcherManager, emitterManager);
         FetchHandler fetchHandler = new FetchHandler(fetcherManager, leases);
         ParseHandler parseHandler = new ParseHandler(detector, intermediateResult, countDownLatch, autoDetectParser,
@@ -551,6 +554,10 @@ public class PipesServer implements AutoCloseable {
         long threshold = (thresholdBytes != null) ? thresholdBytes : EmitStrategyConfig.DEFAULT_DIRECT_EMIT_THRESHOLD_BYTES;
         EmitHandler emitHandler = new EmitHandler(defaultMetadataFilter, inferenceDispatcher,
                 emitStrategy, emitterManager, leases, threshold);
+        if (streamEmbedded) {
+            mergedContext.set(EmbeddedStream.class, new EmbeddedStream(mergedContext,
+                    embedded -> emitHandler.prepareEmbedded(embedded, mergedContext)));
+        }
         return new PipesWorker(fetchEmitTuple, mergedContext, autoDetectParser, leases,
                 fetchHandler, parseHandler, emitHandler, defaultMetadataWriteLimiterFactory,
                 pipesConfig.getParseMode());
@@ -608,7 +615,8 @@ public class PipesServer implements AutoCloseable {
     private void loopUntilDone(FetchEmitTuple fetchEmitTuple, ParseContext mergedContext,
                                ExecutorCompletionService<PipesResult> executorCompletionService,
                                ArrayBlockingQueue<Metadata> intermediateResult, CountDownLatch countDownLatch,
-                               ParseTimeout parseTimeout) throws InterruptedException, IOException {
+                               ParseTimeout parseTimeout, EmbeddedStream embeddedStream)
+            throws InterruptedException, IOException {
         // nanoTime: watchdog deadlines and heartbeat pacing must be immune to wall-clock steps
         long startNanos = System.nanoTime();
         TimeoutLimits limits = TimeoutLimits.get(mergedContext);
@@ -635,9 +643,24 @@ public class PipesServer implements AutoCloseable {
             // Check for task completion (can happen even without intermediate result if crash occurs early).
             // Don't block here until the intermediate result is settled: NO_PARSE never produces one, so a
             // long wait is pure latency on every request rather than an occasional cost.
+            // Pass on embedded documents as the parse finishes them. While they come, wait
+            // on the queue rather than on the task, or each one would cost a full poll.
+            long taskWaitMillis = wroteIntermediateResult ? COMPLETION_POLL_MS : 0;
+            if (embeddedStream != null && wroteIntermediateResult) {
+                Metadata embedded = embeddedStream.poll(COMPLETION_POLL_MS, TimeUnit.MILLISECONDS);
+                if (embedded != null) {
+                    protocolIO.writeEmbedded(fetchEmitTuple.getId(), embedded);
+                    taskWaitMillis = 0;
+                }
+            }
             Future<PipesResult> future = executorCompletionService.poll(
-                    wroteIntermediateResult ? COMPLETION_POLL_MS : 0, TimeUnit.MILLISECONDS);
+                    taskWaitMillis, TimeUnit.MILLISECONDS);
             if (future != null) {
+                // the parse has ended, so whatever is still queued goes out before the result
+                for (Metadata embedded = embeddedStream == null ? null : embeddedStream.poll();
+                        embedded != null; embedded = embeddedStream.poll()) {
+                    protocolIO.writeEmbedded(fetchEmitTuple.getId(), embedded);
+                }
                 tHandoffNanos = System.nanoTime() - tSubmitAtNanos
                         - (tLastWorker == null ? 0 : Math.max(0, tLastWorker.getWallNanos()));
                 PipesResult pipesResult = null;
