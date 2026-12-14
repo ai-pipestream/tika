@@ -24,6 +24,8 @@ import org.apache.tika.Tika;
 import org.apache.tika.digest.DigestDef;
 import org.apache.tika.grpc.mapper.transform.DocumentTransformers;
 import org.apache.tika.grpc.v2.Document;
+import org.apache.tika.grpc.v2.EmbeddedDocument;
+import org.apache.tika.grpc.v2.MetadataField;
 import org.apache.tika.grpc.v2.ParseStatus;
 import org.apache.tika.grpc.v2.SourceOrigin;
 import org.apache.tika.metadata.HttpHeaders;
@@ -162,6 +164,41 @@ public final class DocumentBuilder {
         TRANSFORMERS.transform(primary, document, consumed);
 
         return document.build();
+    }
+
+    /**
+     * Maps a document found inside another: an entry after the first in the recursive
+     * parse's metadata list. Typed like the container; an exception recorded on it makes it
+     * {@code STATUS_PARTIAL}, with the exception's first line as the error.
+     */
+    public static EmbeddedDocument buildEmbedded(Metadata embedded) {
+        String exception = embedded.get(TikaCoreProperties.EMBEDDED_EXCEPTION);
+        String error = exception == null ? null : exception.strip().lines().findFirst()
+                .orElse(null);
+        Document document = build(embedded, null,
+                error == null ? "PARSE_SUCCESS" : "PARSE_SUCCESS_WITH_EXCEPTION", error, 0L);
+        ParseStatus status = ParseStatus.newBuilder()
+                .setStatus(document.getStatus().getStatus())
+                .addAllErrors(document.getStatus().getErrorsList())
+                .addAllParsersUsed(document.getStatus().getParsersUsedList())
+                .build();
+        EmbeddedDocument.Builder result = EmbeddedDocument.newBuilder()
+                .setContentType(document.getContentType())
+                .setOrigin(document.getOrigin())
+                .setStatus(status)
+                .setMetadata(document.getMetadata());
+        String path = embedded.get(TikaCoreProperties.EMBEDDED_RESOURCE_PATH);
+        if (path != null) {
+            result.setPath(path);
+        }
+        for (MetadataField field : document.getExtraList()) {
+            String key = field.getKey();
+            if (!key.equals(TikaCoreProperties.EMBEDDED_RESOURCE_PATH.getName())
+                    && !key.equals(TikaCoreProperties.EMBEDDED_EXCEPTION.getName())) {
+                result.addExtra(field);
+            }
+        }
+        return result.build();
     }
 
     /**

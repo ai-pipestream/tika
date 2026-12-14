@@ -57,6 +57,7 @@
 
     <module>tika-grpc-api</module>
     <module>tika-grpc-mapper</module>
+    <module>tika-grpc-parser</module>
     <module>tika-grpc</module>
     <module>tika-grpc-examples</module>
     <module>tika-app</module>
@@ -71,6 +72,13 @@
   </modules>
 
   <profiles>
+    <!-- Fork only: the FastWARC parser, a GrpcParser plugin. mvn -Pfastwarc-parser -->
+    <profile>
+      <id>fastwarc-parser</id>
+      <modules>
+        <module>tika-grpc-parser-fastwarc</module>
+      </modules>
+    </profile>
     <profile>
       <id>e2e</id>
       <modules>

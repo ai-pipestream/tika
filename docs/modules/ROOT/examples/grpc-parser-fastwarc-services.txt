@@ -1,0 +1,1 @@
+../../../../tika-grpc-parser-fastwarc/src/main/resources/META-INF/services/org.apache.tika.parser.Parser

@@ -21,6 +21,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.function.BiFunction;
 import java.util.regex.Pattern;
 
@@ -298,6 +299,9 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
             origin.setSha256(sha256Hex(request.getContent()));
         }
         document.setOrigin(origin);
+        for (Metadata embedded : parseBytesOutcome.embedded()) {
+            document.addEmbedded(DocumentBuilder.buildEmbedded(embedded));
+        }
         if (document.getContentType().isEmpty()) {
             String detected = detectContentType(request.getContent(), request.getResourceName());
             if (detected != null) {
@@ -432,12 +436,14 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
                             request.fetchKey(), request.fetcherId()))));
             return false;
         }
-        responseObserver.onNext(response.apply(outcome.fetchKey(), DocumentBuilder.build(
-                outcome.primary(),
-                outcome.fetchKey(),
-                outcome.status(),
-                outcome.diagnostic(),
-                outcome.fetchParseTimeMs())));
+        responseObserver.onNext(response.apply(outcome.fetchKey(), withEmbedded(
+                DocumentBuilder.build(
+                        outcome.primary(),
+                        outcome.fetchKey(),
+                        outcome.status(),
+                        outcome.diagnostic(),
+                        outcome.fetchParseTimeMs()),
+                outcome.embedded())));
         return true;
     }
 
@@ -663,5 +669,16 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
             }
             Thread.interrupted();
         }
+    }
+
+    private static Document withEmbedded(Document document, List<Metadata> embedded) {
+        if (embedded.isEmpty()) {
+            return document;
+        }
+        Document.Builder builder = document.toBuilder();
+        for (Metadata m : embedded) {
+            builder.addEmbedded(DocumentBuilder.buildEmbedded(m));
+        }
+        return builder.build();
     }
 }
