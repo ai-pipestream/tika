@@ -43,6 +43,31 @@ captured, so the parse and the crawl record describe the same thing.
 The proto change is additive: the RPC, its request and response, and four new
 `SourceOrigin` fields (5 to 8).
 
+## ParseBytesStream
+
+`ParseBytesStream` takes the same request as a stream: a `header` with every field
+but `content`, then the bytes as any number of `chunk` messages. A client can send a
+large file without building one big message, and needs no inbound limit above its
+chunk size. The header takes a place under `parseBytesMaxConcurrent`. The parse starts
+with the first chunk and reads the upload as it arrives: the server hashes each chunk,
+holds at most four of them, and the worker asks for the next piece when it needs it.
+Nothing is written to disk and the server never holds the whole upload. A parser that
+reads faster than the client sends waits for it; a client that sends nothing for
+`streamStallTimeoutMillis` is `RESOURCE_EXHAUSTED`. More bytes than
+`parseBytesMaxContentBytes` end the call with `RESOURCE_EXHAUSTED` as soon as the chunk
+that crosses the limit arrives. A parser that stops early (a format that knows its
+length) leaves the rest unread; the server still reads it to the end, so `byte_size`
+and `sha256` are those of the whole upload. A chunk before the header, or a second
+header, is `INVALID_ARGUMENT`; so is a stream that closes with no content.
+
+The answer is a stream too, and starts while the parse is still running: one message
+per embedded document, sent as soon as the worker finishes it, then the `Document`
+last, with `embedded` left empty. A WARC's first record reaches the client while the
+rest of the file is still being parsed, and a crawl with forty thousand pages comes
+back as forty thousand small messages instead of one very large one.
+`FetchAndParseStream` does the same for a fetched file. See
+[Streaming embedded documents](#streaming-embedded-documents).
+
 ## How the bytes reach the worker
 
 Parsing happens in the forked pipes workers, as for FetchAndParse. Content up to
@@ -52,6 +77,13 @@ file-system fetcher the server registers under a reserved id starting with `__`.
 fetcher RPCs treat `__` ids as unknown and `SaveFetcher` refuses them, so a client
 cannot see or replace it. Since TIKA-5001 step 1 that fetcher comes from the config
 file and never enters the config store. The file is deleted when the parse ends.
+
+ParseBytesStream does not use a file. The worker reads the upload through the pipes
+connection, asking the server for up to four pieces of 256 KiB at a time, and the
+server answers each from the chunks the client has sent. Each piece that arrives counts
+as progress for the pipes timeouts. This works in both pipes server modes. Tika's own
+digesters, when configured, still read the whole stream before the parse and may spill
+it to a temporary file; the default gRPC config sets none.
 
 ParseBytes never emits.
 
@@ -69,7 +101,8 @@ bounded at each step.
 The 256 MiB default is there because web-crawl WARCs of 100 MB and more are normal.
 A request keeps its place under `parseBytesMaxConcurrent` until its reply is sent,
 so hashing and fallback detection are bounded too. With the defaults, up to 8 requests
-of 256 MiB can be held at once, in heap and in the spool directory. The server warns
+of 256 MiB can be held at once, in heap and in the spool directory; a ParseBytesStream
+call holds about a megabyte whatever its size. The server warns
 at startup when the heap is below that product or three times the inbound limit, or
 when the spool directory has less free space. On a small host, lower the concurrency
 or the content limit.
@@ -103,13 +136,9 @@ the crawler that cut the bytes can. With `truncated=true`, a `STATUS_SUCCESS` be
 
 ## Streaming embedded documents
 
-`FetchAndParseStream` is FetchAndParse that asks the forked worker to hand on each
+`FetchAndParseStream` and `ParseBytesStream` ask the forked worker to hand on each
 embedded document as it finishes, instead of collecting them all and returning one
-list at the end. The answer is a stream: one message per embedded document, sent as
-soon as the worker finishes it, then the `Document` last, with `embedded` left empty.
-A WARC's first record reaches the client while the rest of the file is still being
-parsed, and a crawl with forty thousand pages comes back as forty thousand small
-messages instead of one very large one. Neither the worker nor the server ever holds the whole list.
+list at the end. Neither the worker nor the server ever holds the whole list.
 
 - In the worker, the recursive parse puts each finished document in a queue of 16,
   after the metadata filter has run on it. The worker's connection thread writes them
@@ -138,7 +167,11 @@ Measured on a generated crawl of 40,000 pages (35 MB as `.warc.gz`, 103 MB
 uncompressed) through FastWARC, with the server at `-Xmx96m` and the worker at
 `-Xmx256m`: the first page reached the client after 0.3 to 2.8 s, all 40,000 by 12 to
 20 s, and the server's heap after GC stayed near 36 MB. The unary `FetchAndParse` of
-the same file ran the 256 MB worker out of memory.
+the same file ran the 256 MB worker out of memory, and an earlier ParseBytesStream,
+which collected the chunks in memory, ran the 96 MB server out of memory on the
+uncompressed upload. The ParseBytesStream described here, at the same `-Xmx96m`,
+returned the first page after 0.5 s and all 40,000 by 14 s, and an strace of the server,
+the worker and FastWARC saw no file written.
 
 ## Not covered
 
@@ -155,12 +188,15 @@ mvn clean verify -pl tika-grpc-api,tika-grpc-mapper,tika-grpc
 The tests cover parity with FetchAndParse on the same file, the inline and spooled
 paths, the size and concurrency limits, cancel, the fallback digest and type
 (including `.warc.gz`), truncation, and the reserved fetcher id.
-`TikaGrpcV2StreamingTest` runs `FetchAndParseStream` over a real HTTP/2 connection on
-a generated 3,000-record WARC: the first record arrives while the parse still holds
-its worker, the stream matches the unary reply, a slow reader gets every record, a
-client that stops reading is cut off and the server carries on, and a cancel frees the
-worker. `fetchingAndParsingWritesNoFiles` watches the server's and the worker's temp
-directories during a streamed and a unary fetch and fails on any file created there.
+`TikaGrpcV2StreamingTest` runs the streaming RPCs over a real HTTP/2 connection on a
+generated 3,000-record WARC: the first record arrives while the parse still holds its
+worker, the stream matches the unary reply, a slow reader gets every record, a client
+that stops reading is cut off and the server carries on, a cancel frees the worker,
+chunk boundaries inside records, records coming back before the upload ends, a parser
+that stops early, a client that stops sending, and the bad stream cases. Its
+`parsingWritesNoFiles` watches the server's and the worker's temp directories while it
+fetches, uploads and fetches over HTTP with `http-stream-fetcher`, and fails on any file
+created there.
 
 It has also been run from a crawler: [tika-demo](https://github.com/dpol1/tika-demo)
 runs a StormCrawler 3.7 crawl whose parse bolt sends every fetched body to

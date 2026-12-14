@@ -274,9 +274,9 @@ public class TikaGrpcConfig {
     }
 
     /**
-     * How long FetchAndParseStream waits for a client that has stopped reading. It sends
-     * each embedded document as the worker finishes it, at the pace the client reads, and
-     * the worker waits while it does. After this long without room to
+     * How long FetchAndParseStream and ParseBytesStream wait for a client that has stopped
+     * reading. Those calls send each embedded document as the worker finishes it, at the pace
+     * the client reads, and the worker waits while they do. After this long without room to
      * send, the call ends with {@code RESOURCE_EXHAUSTED}, and the parse finishes without
      * sending anything more. Keep it below {@code pipes} {@code progressTimeoutMillis}
      * (120 s by default), or the worker is counted as stuck and restarted first.

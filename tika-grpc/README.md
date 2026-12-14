@@ -138,11 +138,44 @@ fill `java.io.tmpdir` while they wait.
 
 ### Streaming
 
-`FetchAndParseStream` sends each embedded document (a WARC's records, a zip's entries)
-as soon as the worker finishes it, then the `Document` last, at the pace the client
-reads. A client that reads nothing for `streamStallTimeoutMillis` (60 s by default;
-keep it below the pipes `progressTimeoutMillis`) gets `RESOURCE_EXHAUSTED`. See
+`ParseBytesStream` takes the content as a header and then chunks of any size. The
+parse starts with the first chunk and the worker reads the upload as it arrives,
+through the pipes connection: the server holds a few chunks at a time, writes nothing
+to disk, and no message has to be larger than a chunk. It and `FetchAndParseStream` send each
+embedded document (a WARC's records, a zip's entries) as soon as the worker finishes
+it, then the `Document` last, at the pace the client reads. A client that reads
+nothing for `streamStallTimeoutMillis` (60 s by default; keep it below the pipes
+`progressTimeoutMillis`) gets `RESOURCE_EXHAUSTED`, and so does a ParseBytesStream
+client that sends nothing for as long. See
 [docs/parse-bytes.md](docs/parse-bytes.md#streaming-embedded-documents).
+
+### Fetching from the web without a temporary file
+
+Tika's `http-fetcher` writes every response to a temporary file before the parse.
+The `http-stream-fetcher` plugin (in the image's `plugins/`) hands the response body
+to the parser as it arrives instead, using the JDK's HTTP client:
+
+```json
+{
+  "fetchers": {
+    "web": {
+      "http-stream-fetcher": {
+        "connectTimeoutMillis": 30000,
+        "requestTimeoutMillis": 60000,
+        "followRedirects": true,
+        "userAgent": "my-crawler/1.0",
+        "requestHeaders": ["Accept-Language: en"]
+      }
+    }
+  }
+}
+```
+
+The fetch key is the URL (http or https only). A status outside 2xx fails the fetch.
+It records `http-header:status-code`, the content type and length, the redirect count
+and the final URL. The connection stays open until the parse is done with the body.
+It has no size cap or spooling of its own; a parser that needs a file (a zip, a PDF)
+still makes one, as it would for any stream.
 
 ### Message size
 
@@ -178,8 +211,8 @@ The defaults, and what they cost:
 |---|---|---|
 | `parseBytesMaxContentBytes` | 256 MiB | the largest ParseBytes content |
 | `maxInboundMessageBytes` | content limit + 1 MiB (257 MiB) | heap per request gRPC is reading; about 3x this for one request |
-| `parseBytesMaxConcurrent` | 2 x `pipes.numClients` (8 when `numClients` is derived) | each admitted request holds its content in heap until its reply, and its spool file until its parse ends: up to 8 x 256 MiB = 2 GiB of each |
-| `streamStallTimeoutMillis` | 60000 | how long `FetchAndParseStream` waits for a client that reads nothing; the worker waits too |
+| `parseBytesMaxConcurrent` | 2 x `pipes.numClients` (8 when `numClients` is derived) | each admitted ParseBytes request holds its content in heap until its reply, and its spool file until its parse ends: up to 8 x 256 MiB = 2 GiB of each. A ParseBytesStream call holds a few chunks |
+| `streamStallTimeoutMillis` | 60000 | how long the streaming RPCs wait for a client that reads nothing; the worker waits too |
 
 At startup the server logs a warning when the maximum heap is below three times the
 inbound limit, or below `parseBytesMaxConcurrent` x `parseBytesMaxContentBytes`, and

@@ -341,30 +341,19 @@ Each embedded document carries the record's keys with their types:
 
 == Streaming the Records Out
 
-`ParseBytes` and `FetchAndParse` answer with one message, so the whole archive's pages are in memory, in the worker
-and in the server, before the client sees any of them. For a crawl, use `FetchAndParseStream` instead. It takes the
-same fetcher and fetch key as `FetchAndParse`, sends each record as soon as Tika has parsed it, and sends the
-archive's `Document` last.
+`ParseBytes` answers with one message, so the whole archive's pages are in memory, in the worker and in the server,
+before the client sees any of them. For a crawl, use the streaming RPCs instead: `ParseBytesStream` takes the archive
+in chunks of any size, and `FetchAndParseStream` takes a fetch key. Both send each record as soon as Tika has parsed
+it, and the archive's `Document` last.
 
-Add a fetcher for the directory that holds the archives to the Tika config:
-
-[source,json]
-----
-{
-  "fetchers": {
-    "files": {
-      "file-system-fetcher": { "basePath": "/data/warcs" }
-    }
-  }
-}
-----
-
-Then ask for the archive by name:
+grpcurl can send a client stream too: each JSON object on its input is one message. The first carries the header, the
+rest the bytes:
 
 [source,bash]
 ----
-grpcurl -plaintext -d '{"fetcher_id": "files", "fetch_key": "testWARC_multiple.warc.gz"}' \
-    localhost:50052 org.apache.tika.grpc.v2.TikaV2Service/FetchAndParseStream \
+{ jq -cn '{header: {resource_name: "testWARC_multiple.warc.gz"}}'
+  jq -cn --arg b "$(base64 -w0 testWARC_multiple.warc.gz)" '{chunk: $b}'; } \
+  | grpcurl -plaintext -d @ localhost:50052 org.apache.tika.grpc.v2.TikaV2Service/ParseBytesStream \
   | jq -c 'if .embedded then {embedded: .embedded.path, title: .embedded.metadata.title}
            else {document: .document.content_type, status: .document.status.status} end'
 ----
@@ -376,11 +365,28 @@ grpcurl -plaintext -d '{"fetcher_id": "files", "fetch_key": "testWARC_multiple.w
 {"document":"application/warc+gz","status":"STATUS_SUCCESS"}
 ----
 
-Nothing along the way holds more than a few records. The forked JVM hands each record on as it finishes, through a
-small queue. The server sends it on only when the client has room for it, so a client that reads slowly slows the
-parse down rather than filling the server's memory. On a generated crawl of 40,000 pages (35 MB gzipped, 103 MB
-uncompressed), the first page reached the client within three seconds and the last within twenty, with the server
-running in a 96 MB heap. The same file through unary `FetchAndParse` ran a 256 MB forked JVM out of memory.
+Nothing along the way holds more than a few records, and nothing is written to disk. The parse starts with the
+first chunk: the forked JVM reads the upload through its connection to the server, a few hundred kilobytes at a time,
+while the client is still sending the rest. It hands each record on as it finishes, through a small queue. The server sends it on only when the
+client has room for it, so a client that reads slowly slows the parse down rather than filling the server's memory.
+On a generated crawl of 40,000 pages (35 MB gzipped, 103 MB uncompressed), the first page reached the client within
+three seconds and the last within twenty, with the server running in a 96 MB heap. The same file through unary
+`FetchAndParse` ran a 256 MB forked JVM out of memory.
+
+To parse straight from the web, fetch with the `http-stream-fetcher` plugin. Tika's own `http-fetcher` saves each
+response to a temporary file first; this one hands the body to the parser as it arrives, so a crawl goes from the
+socket through FastWARC to the client without touching the disk:
+
+[source,json]
+----
+{ "fetchers": { "web": { "http-stream-fetcher": {} } } }
+----
+
+[source,bash]
+----
+grpcurl -plaintext -d '{"fetcher_id": "web", "fetch_key": "https://example.com/crawl.warc.gz"}' \
+  localhost:50052 org.apache.tika.grpc.v2.TikaV2Service/FetchAndParseStream
+----
 
 == When Something Goes Wrong
 

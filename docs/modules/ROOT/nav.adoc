@@ -54,6 +54,7 @@
 *** xref:pipes/plugins/jdbc.adoc[JDBC]
 *** xref:pipes/plugins/kafka.adoc[Apache Kafka]
 *** xref:pipes/plugins/http.adoc[HTTP]
+*** xref:pipes/plugins/http-stream.adoc[HTTP Stream]
 *** xref:pipes/plugins/google-drive.adoc[Google Drive]
 *** xref:pipes/plugins/microsoft-graph.adoc[Microsoft Graph]
 *** xref:pipes/plugins/atlassian-jwt.adoc[Atlassian JWT]

@@ -19,6 +19,7 @@ package org.apache.tika.pipes.grpc;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedOutputStream;
@@ -27,9 +28,11 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -40,6 +43,7 @@ import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.protobuf.ByteString;
 import io.grpc.Grpc;
 import io.grpc.InsecureServerCredentials;
 import io.grpc.ManagedChannel;
@@ -48,6 +52,9 @@ import io.grpc.Status;
 import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.stub.ClientCallStreamObserver;
 import io.grpc.stub.ClientResponseObserver;
+import io.grpc.stub.StreamObserver;
+import org.eclipse.jetty.server.ServerConnector;
+import org.eclipse.jetty.server.handler.ResourceHandler;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -59,12 +66,15 @@ import org.apache.tika.grpc.v2.EmbeddedDocument;
 import org.apache.tika.grpc.v2.FetchAndParseRequest;
 import org.apache.tika.grpc.v2.FetchAndParseStreamRequest;
 import org.apache.tika.grpc.v2.FetchAndParseStreamResponse;
+import org.apache.tika.grpc.v2.ParseBytesHeader;
+import org.apache.tika.grpc.v2.ParseBytesStreamRequest;
+import org.apache.tika.grpc.v2.ParseBytesStreamResponse;
 import org.apache.tika.grpc.v2.ParseStatus;
 import org.apache.tika.grpc.v2.TikaV2ServiceGrpc;
 import org.apache.tika.serialization.config.JsonConfigHelper;
 
 /**
- * FetchAndParseStream sends a WARC's records as the parse reaches them,
+ * FetchAndParseStream and ParseBytesStream send a WARC's records as the parse reaches them,
  * at the pace the client reads, over a real HTTP/2 connection.
  */
 public class TikaGrpcV2StreamingTest {
@@ -72,7 +82,9 @@ public class TikaGrpcV2StreamingTest {
     private static final int RECORDS = 3000;
     private static final int NUM_CLIENTS = 2;
     private static final long STALL_MILLIS = 1000;
+    private static final long MAX_CONTENT_BYTES = 16L * 1024 * 1024;
     private static final String FETCHER = "nick1.is.cool.super-fs";
+    private static final String HTTP_STREAM_FETCHER = "http-stream";
     private static final String WARC_NAME = "generated.warc";
     private static final Set<String> VOLATILE = Set.of("tk:parse-time-millis", "fs:accessed");
 
@@ -83,11 +95,20 @@ public class TikaGrpcV2StreamingTest {
     private static TikaGrpcServerImpl impl;
     private static Server server;
     private static ManagedChannel channel;
+    private static org.eclipse.jetty.server.Server web;
+    private static String warcUrl;
 
     @BeforeAll
     static void start() throws Exception {
         Path files = Files.createDirectories(tempDir.resolve("files"));
         warc = writeWarc(files.resolve(WARC_NAME), RECORDS);
+        web = new org.eclipse.jetty.server.Server(0);
+        ResourceHandler resources = new ResourceHandler();
+        resources.setBaseResourceAsString(files.toAbsolutePath().toString());
+        web.setHandler(resources);
+        web.start();
+        warcUrl = "http://127.0.0.1:"
+                + ((ServerConnector) web.getConnectors()[0]).getLocalPort() + "/" + WARC_NAME;
         Map<String, Object> replacements = new HashMap<>();
         replacements.put("JAVA_PATH", Paths.get(System.getProperty("java.home"), "bin", "java"));
         replacements.put("FETCHER_BASE_PATH", files.toAbsolutePath());
@@ -98,7 +119,10 @@ public class TikaGrpcV2StreamingTest {
         ObjectMapper mapper = new ObjectMapper();
         ObjectNode root = (ObjectNode) mapper.readTree(config.toFile());
         root.putObject("grpc")
-                .put("streamStallTimeoutMillis", STALL_MILLIS);
+                .put("streamStallTimeoutMillis", STALL_MILLIS)
+                .put("parseBytesMaxContentBytes", MAX_CONTENT_BYTES);
+        ((ObjectNode) root.get("fetchers")).putObject(HTTP_STREAM_FETCHER)
+                .putObject("http-stream-fetcher");
         mapper.writeValue(config.toFile(), root);
 
         impl = new TikaGrpcServerImpl(config.toAbsolutePath().toString());
@@ -128,6 +152,9 @@ public class TikaGrpcV2StreamingTest {
         }
         if (impl != null) {
             impl.postShutdown();
+        }
+        if (web != null) {
+            web.stop();
         }
     }
 
@@ -244,7 +271,7 @@ public class TikaGrpcV2StreamingTest {
     }
 
     @Test
-    void fetchingAndParsingWritesNoFiles() throws Exception {
+    void parsingWritesNoFiles() throws Exception {
         FetchAndParseRequest unary = FetchAndParseRequest.newBuilder()
                 .setFetcherId(FETCHER).setFetchKey(WARC_NAME).build();
         // a worker that is already up, so its start-up files are not counted
@@ -256,8 +283,166 @@ public class TikaGrpcV2StreamingTest {
             assertEquals(RECORDS + 1, readAll().size());
             assertEquals(RECORDS, TikaV2ServiceGrpc.newBlockingStub(channel)
                     .fetchAndParse(unary).getDocument().getEmbeddedCount());
+            Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> uploaded =
+                    upload(ByteString.copyFrom(Files.readAllBytes(warc)), 65536, "upload");
+            uploaded.await();
+            assertEquals(RECORDS + 1, uploaded.received.size());
+            // the http-stream fetcher hands the response body to the parser as it arrives
+            Reader<FetchAndParseStreamRequest, FetchAndParseStreamResponse> fromWeb =
+                    new Reader<>(Integer.MAX_VALUE, 0);
+            TikaV2ServiceGrpc.newStub(channel).fetchAndParseStream(
+                    FetchAndParseStreamRequest.newBuilder()
+                            .setFetcherId(HTTP_STREAM_FETCHER)
+                            .setFetchKey(warcUrl)
+                            .build(), fromWeb);
+            fromWeb.await();
+            assertEquals(RECORDS + 1, fromWeb.received.size());
+            Document fetched = fromWeb.received.get(RECORDS).getDocument();
+            assertEquals(ParseStatus.Status.STATUS_SUCCESS, fetched.getStatus().getStatus(),
+                    fetched.getStatus().toString());
+            assertEquals("application/warc", fetched.getContentType());
             assertEquals(List.of(), files.changes(500));
         }
+    }
+
+    @Test
+    void parseBytesStreamSendsRecordsWhoseBytesCameInPieces() throws Exception {
+        byte[] bytes = Files.readAllBytes(warc);
+        // 4093 bytes a chunk: record boundaries fall inside chunks
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> reader =
+                upload(ByteString.copyFrom(bytes), 4093, "crawl-1");
+        reader.await();
+
+        List<ParseBytesStreamResponse> parts = reader.received;
+        assertEquals(RECORDS + 1, parts.size());
+        for (int i = 0; i < RECORDS; i++) {
+            assertEquals("crawl-1", parts.get(i).getCorrelationId());
+            assertEquals("Page " + i, parts.get(i).getEmbedded().getMetadata().getTitle());
+        }
+        Document document = parts.get(RECORDS).getDocument();
+        assertEquals("crawl-1", parts.get(RECORDS).getCorrelationId());
+        assertEquals("crawl-1", document.getId());
+        assertEquals(0, document.getEmbeddedCount());
+        assertEquals("application/warc", document.getContentType());
+        assertEquals(bytes.length, document.getOrigin().getByteSize());
+        assertEquals(WARC_NAME, document.getOrigin().getFilename());
+        assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)),
+                document.getOrigin().getSha256());
+    }
+
+    @Test
+    void parseBytesStreamParsesTheUploadWhileItArrives() throws Exception {
+        byte[] bytes = Files.readAllBytes(warc);
+        int half = bytes.length / 2;
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> reader =
+                new Reader<>(Integer.MAX_VALUE, 0);
+        CountDownLatch firstRecord = new CountDownLatch(1);
+        reader.onFirst = firstRecord::countDown;
+        StreamObserver<ParseBytesStreamRequest> requests =
+                TikaV2ServiceGrpc.newStub(channel).parseBytesStream(reader);
+        requests.onNext(header("half"));
+        for (int i = 0; i < half; i += 65536) {
+            requests.onNext(chunk(ByteString.copyFrom(bytes, i, Math.min(65536, half - i))));
+        }
+        // Records come back before the client has sent the rest, and nothing is spooled.
+        assertTrue(firstRecord.await(30, TimeUnit.SECONDS),
+                "no record came back while the second half was still to come");
+        assertEquals(List.of(), spoolFiles());
+        assertTrue(reader.received.size() < RECORDS);
+        requests.onNext(chunk(ByteString.copyFrom(bytes, half, bytes.length - half)));
+        requests.onCompleted();
+        reader.await();
+        assertEquals(RECORDS + 1, reader.received.size());
+        assertEquals(bytes.length,
+                reader.received.get(RECORDS).getDocument().getOrigin().getByteSize());
+    }
+
+    @Test
+    void parseBytesStreamCountsTheWholeUploadWhenTheParserStopsEarly() throws Exception {
+        // octet-stream: nothing parses it, so the worker stops reading after detection
+        byte[] bytes = new byte[8 * 1024 * 1024];
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> reader =
+                new Reader<>(Integer.MAX_VALUE, 0);
+        StreamObserver<ParseBytesStreamRequest> requests =
+                TikaV2ServiceGrpc.newStub(channel).parseBytesStream(reader);
+        requests.onNext(ParseBytesStreamRequest.newBuilder()
+                .setHeader(ParseBytesHeader.newBuilder()
+                        .setCorrelationId("blob")
+                        .setResourceName("blob.bin"))
+                .build());
+        for (int i = 0; i < bytes.length; i += 65536) {
+            requests.onNext(chunk(ByteString.copyFrom(bytes, i, 65536)));
+        }
+        requests.onCompleted();
+        reader.await();
+
+        assertNull(reader.error);
+        Document document = reader.received.get(reader.received.size() - 1).getDocument();
+        assertEquals(ParseStatus.Status.STATUS_SUCCESS, document.getStatus().getStatus());
+        assertEquals(bytes.length, document.getOrigin().getByteSize());
+        assertEquals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)),
+                document.getOrigin().getSha256());
+    }
+
+    @Test
+    void parseBytesStreamDropsAClientThatStopsSending() throws Exception {
+        byte[] bytes = Files.readAllBytes(warc);
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> reader =
+                new Reader<>(Integer.MAX_VALUE, 0);
+        StreamObserver<ParseBytesStreamRequest> requests =
+                TikaV2ServiceGrpc.newStub(channel).parseBytesStream(reader);
+        requests.onNext(header("stalled"));
+        requests.onNext(chunk(ByteString.copyFrom(bytes, 0, bytes.length / 2)));
+        // and then nothing, without closing its side
+
+        assertTrue(reader.done.await(60, TimeUnit.SECONDS));
+        Status status = Status.fromThrowable(reader.error);
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED, status.getCode(), status.toString());
+        assertTrue(status.getDescription().contains("the client sent nothing for "
+                + STALL_MILLIS + " ms"), status.toString());
+        // what was parsed before the stall was sent
+        assertTrue(reader.received.size() > 0);
+        requests.onCompleted();
+    }
+
+    @Test
+    void parseBytesStreamRefusesBadStreams() throws Exception {
+        TikaV2ServiceGrpc.TikaV2ServiceStub stub = TikaV2ServiceGrpc.newStub(channel);
+
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> noHeader =
+                new Reader<>(Integer.MAX_VALUE, 0);
+        StreamObserver<ParseBytesStreamRequest> requests = stub.parseBytesStream(noHeader);
+        requests.onNext(chunk(ByteString.copyFromUtf8("WARC/1.0")));
+        requests.onCompleted();
+        assertFailed(noHeader, Status.Code.INVALID_ARGUMENT, "header");
+
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> noContent =
+                upload(ByteString.EMPTY, 1, "empty");
+        assertFailed(noContent, Status.Code.INVALID_ARGUMENT, "content is required");
+
+        // Over the limit: refused as soon as the chunk that crosses it arrives.
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> tooBig =
+                new Reader<>(Integer.MAX_VALUE, 0);
+        requests = stub.parseBytesStream(tooBig);
+        requests.onNext(header("too-big"));
+        ByteString mib = ByteString.copyFrom(new byte[1024 * 1024]);
+        for (long sent = 0; sent <= MAX_CONTENT_BYTES; sent += mib.size()) {
+            requests.onNext(chunk(mib));
+        }
+        assertFailed(tooBig, Status.Code.RESOURCE_EXHAUSTED, "limit");
+        // The same bytes would fail again, so no RetryInfo.
+        assertNull(TikaGrpcV2ServerImplTest.retryDelay(tooBig.error));
+        requests.onCompleted();
+
+        // The client gives up halfway through its upload.
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> abandoned =
+                new Reader<>(Integer.MAX_VALUE, 0);
+        requests = stub.parseBytesStream(abandoned);
+        requests.onNext(header("abandoned"));
+        requests.onNext(chunk(mib));
+        requests.onError(new RuntimeException("the client gave up"));
+        assertTrue(abandoned.done.await(30, TimeUnit.SECONDS));
+        // idle() checks the spool is empty again
     }
 
     private static FetchAndParseStreamRequest fetch() {
@@ -273,6 +458,42 @@ public class TikaGrpcV2StreamingTest {
         TikaV2ServiceGrpc.newStub(channel).fetchAndParseStream(fetch(), reader);
         reader.await();
         return reader.received;
+    }
+
+    private static Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> upload(
+            ByteString content, int chunkBytes, String correlationId) {
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> reader =
+                new Reader<>(Integer.MAX_VALUE, 0);
+        StreamObserver<ParseBytesStreamRequest> requests =
+                TikaV2ServiceGrpc.newStub(channel).parseBytesStream(reader);
+        requests.onNext(header(correlationId));
+        for (int i = 0; i < content.size(); i += chunkBytes) {
+            requests.onNext(chunk(content.substring(i, Math.min(content.size(), i + chunkBytes))));
+        }
+        requests.onCompleted();
+        return reader;
+    }
+
+    private static ParseBytesStreamRequest header(String correlationId) {
+        return ParseBytesStreamRequest.newBuilder()
+                .setHeader(ParseBytesHeader.newBuilder()
+                        .setCorrelationId(correlationId)
+                        .setResourceName(WARC_NAME))
+                .build();
+    }
+
+    private static ParseBytesStreamRequest chunk(ByteString bytes) {
+        return ParseBytesStreamRequest.newBuilder().setChunk(bytes).build();
+    }
+
+    private static void assertFailed(Reader<?, ?> reader, Status.Code code, String description)
+            throws InterruptedException {
+        assertTrue(reader.done.await(60, TimeUnit.SECONDS));
+        assertNotNull(reader.error, "the call should have failed");
+        Status status = Status.fromThrowable(reader.error);
+        assertEquals(code, status.getCode(), status.toString());
+        assertTrue(status.getDescription().contains(description), status.toString());
+        assertTrue(reader.received.isEmpty());
     }
 
     private static List<Path> spoolFiles() throws IOException {

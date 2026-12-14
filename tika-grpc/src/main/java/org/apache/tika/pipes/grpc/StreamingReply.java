@@ -44,8 +44,9 @@ import org.apache.tika.pipes.core.EmbeddedResultListener;
  * and the parse finishes without sending anything more.
  * <p>
  * The room is checked with {@link ServerCallStreamObserver#isReady()}, polled rather than
- * signalled: the parse runs inside a call callback, so gRPC cannot run the on-ready
- * handler until it returns.
+ * signalled: FetchAndParseStream parses inside a call callback, so gRPC cannot run the
+ * on-ready handler until it returns. ParseBytesStream parses on a thread of its own,
+ * since its callbacks must keep taking the upload in; polling serves both.
  */
 final class StreamingReply<R> implements StreamObserver<R>, EmbeddedResultListener {
 

@@ -20,6 +20,7 @@ import org.apache.tika.parser.ParseContext;
 import org.apache.tika.pipes.api.FetchEmitTuple;
 import org.apache.tika.pipes.core.EmbeddedResultListener;
 import org.apache.tika.pipes.core.fetcher.InlineBytes;
+import org.apache.tika.pipes.core.fetcher.StreamedBytes;
 
 /**
  * The NEW_REQUEST envelope on the parent-to-child IPC: the tuple, plus the optional inline
@@ -41,18 +42,24 @@ public final class PipesRequest {
     /** Wire name of the flag that asks for embedded documents one at a time. */
     static final String STREAM_EMBEDDED = "streamEmbedded";
 
+    /** Wire name of the flag that says the document's bytes follow in CONTENT frames. */
+    static final String STREAMED_BYTES = "streamedBytes";
+
     private final FetchEmitTuple tuple;
     private final byte[] inlineBytes;
     private final boolean streamEmbedded;
+    private final boolean streamedBytes;
 
     PipesRequest(FetchEmitTuple tuple, byte[] inlineBytes) {
-        this(tuple, inlineBytes, false);
+        this(tuple, inlineBytes, false, false);
     }
 
-    PipesRequest(FetchEmitTuple tuple, byte[] inlineBytes, boolean streamEmbedded) {
+    PipesRequest(FetchEmitTuple tuple, byte[] inlineBytes, boolean streamEmbedded,
+                 boolean streamedBytes) {
         this.tuple = tuple;
         this.inlineBytes = inlineBytes;
         this.streamEmbedded = streamEmbedded;
+        this.streamedBytes = streamedBytes;
     }
 
     /**
@@ -64,17 +71,20 @@ public final class PipesRequest {
         ParseContext ctx = t.getParseContext();
         InlineBytes inline = ctx == null ? null : ctx.get(InlineBytes.class);
         boolean stream = ctx != null && ctx.get(EmbeddedResultListener.class) != null;
-        if (inline == null && !stream) {
+        boolean streamed = ctx != null && ctx.get(StreamedBytes.class) != null;
+        if (inline == null && !stream && !streamed) {
             return new PipesRequest(t, null);
         }
-        // the listener lives in this JVM; the worker only learns that one is waiting
+        // the listener and the stream live in this JVM; the worker only learns that they exist
         ParseContext copy = new ParseContext();
         copy.copyFrom(ctx);
         copy.set(InlineBytes.class, null);
         copy.set(EmbeddedResultListener.class, null);
+        copy.set(StreamedBytes.class, null);
         FetchEmitTuple stripped = new FetchEmitTuple(t.getId(), t.getFetchKey(), t.getEmitKey(),
                 t.getMetadata(), copy, t.getOnParseException(), t.getPresetName());
-        return new PipesRequest(stripped, inline == null ? null : inline.getBytes(), stream);
+        return new PipesRequest(stripped, inline == null ? null : inline.getBytes(), stream,
+                inline == null && streamed);
     }
 
     /** Plants the payload into the worker's context for BytesFetcher; no-op without one. */
@@ -95,5 +105,13 @@ public final class PipesRequest {
     /** Whether the client waits for each embedded document on its own. */
     public boolean isStreamEmbedded() {
         return streamEmbedded;
+    }
+
+    /**
+     * Whether the document's bytes are pulled from the parent in CONTENT frames as the
+     * worker reads them. Inline bytes win when a caller sets both.
+     */
+    public boolean isStreamedBytes() {
+        return streamedBytes;
     }
 }

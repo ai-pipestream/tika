@@ -22,9 +22,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import com.google.protobuf.ByteString;
@@ -32,6 +34,7 @@ import io.grpc.ManagedChannel;
 import io.grpc.Server;
 import io.grpc.inprocess.InProcessChannelBuilder;
 import io.grpc.inprocess.InProcessServerBuilder;
+import io.grpc.stub.StreamObserver;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -40,12 +43,19 @@ import org.apache.tika.grpc.v2.Document;
 import org.apache.tika.grpc.v2.EmbeddedDocument;
 import org.apache.tika.grpc.v2.FetchAndParseRequest;
 import org.apache.tika.grpc.v2.MetadataField;
+import org.apache.tika.grpc.v2.ParseBytesHeader;
 import org.apache.tika.grpc.v2.ParseBytesRequest;
+import org.apache.tika.grpc.v2.ParseBytesStreamRequest;
+import org.apache.tika.grpc.v2.ParseBytesStreamResponse;
 import org.apache.tika.grpc.v2.ParseStatus;
 import org.apache.tika.grpc.v2.TikaV2ServiceGrpc;
 import org.apache.tika.serialization.config.JsonConfigHelper;
 
-/** A v2 Document lists the documents found inside it, typed like the container. */
+/**
+ * A v2 Document lists the documents found inside it, typed like the container, and
+ * ParseBytesStream streams the content up and the embedded documents back, then the
+ * Document.
+ */
 public class TikaGrpcV2EmbeddedTest {
 
     @TempDir
@@ -119,6 +129,24 @@ public class TikaGrpcV2EmbeddedTest {
                 assertTrue(width.getValue().hasIntegers(), width.toString());
             }
             assertEquals(paths(viaBytes), paths(viaFetch));
+
+            // the same bytes, streamed up in small chunks: each embedded document comes back
+            // on its own, then the Document
+            List<ParseBytesStreamResponse> parts = stream(
+                    TikaV2ServiceGrpc.newStub(channel), warc, 1000);
+            int count = viaBytes.getEmbeddedCount();
+            assertEquals(count + 1, parts.size());
+            for (int i = 0; i < count; i++) {
+                assertEquals(viaBytes.getEmbedded(i).getPath(),
+                        parts.get(i).getEmbedded().getPath());
+                assertEquals("warc-1", parts.get(i).getCorrelationId());
+            }
+            Document streamed = parts.get(count).getDocument();
+            assertEquals("warc-1", parts.get(count).getCorrelationId());
+            assertEquals(0, streamed.getEmbeddedCount());
+            assertEquals(viaBytes.getOrigin().getSha256(), streamed.getOrigin().getSha256());
+            assertEquals(viaBytes.getOrigin().getByteSize(), streamed.getOrigin().getByteSize());
+            assertEquals(viaBytes.getContentType(), streamed.getContentType());
         } finally {
             channel.shutdownNow();
             channel.awaitTermination(10, TimeUnit.SECONDS);
@@ -126,6 +154,46 @@ public class TikaGrpcV2EmbeddedTest {
             server.awaitTermination(10, TimeUnit.SECONDS);
             impl.postShutdown();
         }
+    }
+
+    private static List<ParseBytesStreamResponse> stream(TikaV2ServiceGrpc.TikaV2ServiceStub stub,
+                                                         ByteString content, int chunkBytes)
+            throws Exception {
+        List<ParseBytesStreamResponse> parts = new ArrayList<>();
+        CountDownLatch done = new CountDownLatch(1);
+        Throwable[] failure = new Throwable[1];
+        StreamObserver<ParseBytesStreamRequest> requests = stub.parseBytesStream(
+                new StreamObserver<>() {
+                    @Override
+                    public void onNext(ParseBytesStreamResponse part) {
+                        parts.add(part);
+                    }
+
+                    @Override
+                    public void onError(Throwable t) {
+                        failure[0] = t;
+                        done.countDown();
+                    }
+
+                    @Override
+                    public void onCompleted() {
+                        done.countDown();
+                    }
+                });
+        requests.onNext(ParseBytesStreamRequest.newBuilder().setHeader(ParseBytesHeader
+                .newBuilder().setCorrelationId("warc-1")
+                .setResourceName("testWARC_multiple.warc.gz")).build());
+        for (int i = 0; i < content.size(); i += chunkBytes) {
+            requests.onNext(ParseBytesStreamRequest.newBuilder()
+                    .setChunk(content.substring(i, Math.min(content.size(), i + chunkBytes)))
+                    .build());
+        }
+        requests.onCompleted();
+        assertTrue(done.await(60, TimeUnit.SECONDS));
+        if (failure[0] != null) {
+            throw new AssertionError(failure[0]);
+        }
+        return parts;
     }
 
     private static List<String> paths(Document document) {

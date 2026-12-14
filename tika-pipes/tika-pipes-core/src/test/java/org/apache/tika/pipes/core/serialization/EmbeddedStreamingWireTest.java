@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayInputStream;
+
 import org.junit.jupiter.api.Test;
 
 import org.apache.tika.metadata.Metadata;
@@ -30,8 +32,9 @@ import org.apache.tika.pipes.api.ParseMode;
 import org.apache.tika.pipes.api.emitter.EmitKey;
 import org.apache.tika.pipes.api.fetcher.FetchKey;
 import org.apache.tika.pipes.core.EmbeddedResultListener;
+import org.apache.tika.pipes.core.fetcher.StreamedBytes;
 
-/** The listener stays in the client; the worker only gets the flag. */
+/** The listener and streamed bytes stay in the client; the worker only gets flags. */
 public class EmbeddedStreamingWireTest {
 
     private static FetchEmitTuple tuple(EmbeddedResultListener listener) {
@@ -63,5 +66,24 @@ public class EmbeddedStreamingWireTest {
         assertFalse(request.isStreamEmbedded());
         assertFalse(JsonPipesIpc.fromBytes(JsonPipesIpc.toBytes(request), PipesRequest.class)
                 .isStreamEmbedded());
+    }
+
+    @Test
+    public void streamedBytesSetTheFlagAndStayBehind() throws Exception {
+        FetchEmitTuple t = tuple(null);
+        t.getParseContext().set(StreamedBytes.class,
+                new StreamedBytes(new ByteArrayInputStream(new byte[]{1, 2, 3})));
+        PipesRequest request = PipesRequest.of(t);
+        assertTrue(request.isStreamedBytes());
+        assertNull(request.getTuple().getParseContext().get(StreamedBytes.class));
+        assertNotNull(t.getParseContext().get(StreamedBytes.class));
+
+        PipesRequest back = JsonPipesIpc.fromBytes(JsonPipesIpc.toBytes(request),
+                PipesRequest.class);
+        assertTrue(back.isStreamedBytes());
+        assertFalse(back.isStreamEmbedded());
+        assertNull(back.getInlineBytes());
+        assertFalse(JsonPipesIpc.fromBytes(JsonPipesIpc.toBytes(PipesRequest.of(tuple(null))),
+                PipesRequest.class).isStreamedBytes());
     }
 }

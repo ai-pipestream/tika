@@ -44,7 +44,19 @@ public enum PipesMessageType {
      * One embedded document, when the request asked for them one at a time. No ACK: the
      * socket's own flow control holds the worker back when the client reads slowly.
      */
-    EMBEDDED_RESULT(0x0D, false, -1);
+    EMBEDDED_RESULT(0x0D, false, -1),
+    /**
+     * Worker to parent, when the request's bytes are streamed: send the next piece, at most
+     * the 4-byte length in the payload. Each one gets exactly one CONTENT_CHUNK, CONTENT_END
+     * or CONTENT_ERROR back, in order. The worker asks only for what it has room for.
+     */
+    CONTENT_REQUEST(0x0E, false, -1),
+    /** Parent to worker: the next piece of the request's bytes, at least one byte. */
+    CONTENT_CHUNK(0x0F, false, -1),
+    /** Parent to worker: the request's bytes have all been sent. */
+    CONTENT_END(0x10, false, -1),
+    /** Parent to worker: the bytes stopped coming; the payload says why, in UTF-8. */
+    CONTENT_ERROR(0x11, false, -1);
 
     private final int wireByte;
     private final boolean requiresAck;
@@ -89,6 +101,11 @@ public enum PipesMessageType {
      * @return the matching message type
      * @throws IllegalArgumentException if no type matches
      */
+    /** Whether this is the parent's answer to a {@link #CONTENT_REQUEST}. */
+    public boolean isContentReply() {
+        return this == CONTENT_CHUNK || this == CONTENT_END || this == CONTENT_ERROR;
+    }
+
     public static PipesMessageType lookup(int b) {
         for (PipesMessageType type : values()) {
             if (type.wireByte == b) {
