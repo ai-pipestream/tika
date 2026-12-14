@@ -32,6 +32,7 @@ import org.apache.tika.config.EmbeddedLimits;
 import org.apache.tika.config.ExceptionReporting;
 import org.apache.tika.config.OutputLimits;
 import org.apache.tika.config.ParseContextConfig;
+import org.apache.tika.config.ParseTimeout;
 import org.apache.tika.config.TempLimits;
 import org.apache.tika.config.TimeoutLimits;
 import org.apache.tika.exception.TikaConfigException;
@@ -100,6 +101,8 @@ public class ServerProtocolIO {
     private final DataOutputStream output;
     private final int maxIpcPayloadBytes;
     private final ExceptionReporting exceptionReporting;
+    // the current request's streamed bytes, if it has any
+    private volatile RemoteContent content;
 
     /**
      * @deprecated since 4.1, use the overload taking an {@link ExceptionReporting}
@@ -396,6 +399,58 @@ public class ServerProtocolIO {
     }
 
     /**
+     * Starts streaming the current request's bytes from the parent. The returned stream is
+     * what the parse reads; {@link #pumpContent()} fills it.
+     */
+    RemoteContent startContent(ParseTimeout parseTimeout) {
+        content = new RemoteContent(parseTimeout,
+                Math.min(RemoteContent.CHUNK_BYTES, maxIpcPayloadBytes));
+        return content;
+    }
+
+    /**
+     * Ends what {@link #startContent} started. A parse still reading gets an error. Answers
+     * to pieces already asked for arrive before the ACK of the next frame that needs one,
+     * and {@link #awaitAck()} skips them.
+     */
+    void endContent() {
+        RemoteContent c = content;
+        content = null;
+        if (c != null) {
+            c.fail("the request ended before its bytes were read");
+        }
+    }
+
+    /**
+     * Asks the parent for the pieces the streamed bytes have room for, and takes in every
+     * answer already here, without waiting for more. Call it from the thread that owns the
+     * socket.
+     *
+     * @return whether the bytes are still coming, so the caller should call again soon
+     */
+    boolean pumpContent() throws IOException {
+        RemoteContent c = content;
+        if (c == null) {
+            return false;
+        }
+        for (int n = c.room(); n > 0; n--) {
+            PipesMessage.contentRequest(c.chunkBytes()).write(output);
+            c.asked();
+        }
+        while (c.waiting() && input.available() > 0) {
+            PipesMessage msg = PipesMessage.read(input, maxIpcPayloadBytes);
+            if (msg.type() == PipesMessageType.SHUT_DOWN) {
+                throw new ShutDownReceivedException();
+            }
+            if (!msg.type().isContentReply()) {
+                throw new IOException("Expected a content reply but got " + msg.type());
+            }
+            c.accept(msg);
+        }
+        return c.pumping();
+    }
+
+    /**
      * Reads a framed message and verifies it is an ACK.
      *
      * @throws ShutDownReceivedException if the message is SHUT_DOWN
@@ -403,6 +458,14 @@ public class ServerProtocolIO {
      */
     public void awaitAck() throws IOException {
         PipesMessage msg = PipesMessage.read(input, maxIpcPayloadBytes);
+        while (msg.type().isContentReply()) {
+            // the answer to a piece asked for before this frame went out
+            RemoteContent c = content;
+            if (c != null) {
+                c.accept(msg);
+            }
+            msg = PipesMessage.read(input, maxIpcPayloadBytes);
+        }
         if (msg.type() == PipesMessageType.ACK) {
             return;
         }

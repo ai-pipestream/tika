@@ -26,6 +26,7 @@ import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
@@ -47,6 +48,7 @@ import org.apache.tika.pipes.api.FetchEmitTuple;
 import org.apache.tika.pipes.api.PipesResult;
 import org.apache.tika.pipes.api.emitter.EmitKey;
 import org.apache.tika.pipes.core.emitter.EmitDataImpl;
+import org.apache.tika.pipes.core.fetcher.StreamedBytes;
 import org.apache.tika.pipes.core.protocol.ForkBootstrap;
 import org.apache.tika.pipes.core.protocol.PayloadLimitExceededException;
 import org.apache.tika.pipes.core.protocol.PipesMessage;
@@ -97,6 +99,8 @@ public class PipesClient implements Closeable {
      */
     private volatile long connectionGeneration = Long.MAX_VALUE;
     private int filesProcessed = 0;
+    // reused across CONTENT_REQUESTs; a chunk is copied out before it is written
+    private byte[] contentBuffer;
 
     // Per-parse timing scratch. A PipesClient serves one parse at a time (the pool hands
     // out an exclusive client), so plain fields are safe and avoid per-parse allocation.
@@ -561,6 +565,9 @@ public class PipesClient implements Closeable {
                     case EMBEDDED_RESULT:
                         deliverEmbedded(t, msg.payload());
                         break;
+                    case CONTENT_REQUEST:
+                        sendContent(t, tuple.output, msg.requestedBytes());
+                        break;
                     case WORKING:
                         // No-op: receiving anything at all -- including this heartbeat --
                         // is what keeps the blocking read below from hitting SO_TIMEOUT.
@@ -646,6 +653,41 @@ public class PipesClient implements Closeable {
                         t.getId(), e);
             }
         }
+    }
+
+    /**
+     * Answers one CONTENT_REQUEST from the tuple's {@link StreamedBytes}: the next piece, the
+     * end, or why the bytes stopped. Blocks while the caller's stream waits for its bytes; the
+     * stream's own limits bound that wait.
+     */
+    private void sendContent(FetchEmitTuple t, DataOutputStream output, int requestedBytes)
+            throws IOException, InterruptedException {
+        StreamedBytes streamed = t.getParseContext() == null
+                ? null : t.getParseContext().get(StreamedBytes.class);
+        if (streamed == null || streamed.getStream() == null) {
+            PipesMessage.contentError("the request has no streamed bytes").write(output);
+            return;
+        }
+        int max = Math.max(1, Math.min(requestedBytes, maxIpcPayloadBytes));
+        if (contentBuffer == null || contentBuffer.length < max) {
+            contentBuffer = new byte[max];
+        }
+        PipesMessage reply;
+        try {
+            int n = 0;
+            while (n == 0) {
+                n = streamed.getStream().read(contentBuffer, 0, max);
+            }
+            reply = n < 0 ? PipesMessage.contentEnd()
+                    : PipesMessage.contentChunk(contentBuffer, n);
+        } catch (InterruptedIOException e) {
+            throw new InterruptedException("interrupted while reading the streamed bytes");
+        } catch (IOException e) {
+            // the caller's source failed, not this connection: the worker fails the parse
+            reply = PipesMessage.contentError(e.getMessage() == null
+                    ? e.getClass().getName() : e.getMessage());
+        }
+        reply.write(output);
     }
 
     /**

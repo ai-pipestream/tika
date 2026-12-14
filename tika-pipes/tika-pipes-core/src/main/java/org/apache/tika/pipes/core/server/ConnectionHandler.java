@@ -49,6 +49,7 @@ import org.apache.tika.pipes.api.FetchEmitTuple;
 import org.apache.tika.pipes.api.PipesResult;
 import org.apache.tika.pipes.core.EmitStrategyConfig;
 import org.apache.tika.pipes.core.PipesConfig;
+import org.apache.tika.pipes.core.fetcher.StreamedBytes;
 import org.apache.tika.pipes.core.protocol.PipesMessage;
 import org.apache.tika.pipes.core.protocol.PipesMessageType;
 import org.apache.tika.pipes.core.serialization.JsonPipesIpc;
@@ -226,6 +227,10 @@ public class ConnectionHandler implements Runnable, Closeable {
                             // ParseTimeout.getOrCreate(mergedContext) call (inside CompositeParser)
                             // sees this instance rather than racing to install its own.
                             ParseTimeout parseTimeout = ParseTimeout.getOrCreate(mergedContext);
+                            if (pipesRequest.isStreamedBytes()) {
+                                mergedContext.set(StreamedBytes.class, new StreamedBytes(
+                                        protocolIO.startContent(parseTimeout)));
+                            }
                             tCtxMergeNanos = System.nanoTime() - ctxStart;
 
                             PipesWorker pipesWorker = createPipesWorker(intermediateResult, fetchEmitTuple,
@@ -265,6 +270,7 @@ public class ConnectionHandler implements Runnable, Closeable {
                             LOG.error("handlerId={}: error processing request", handlerId, t);
                             handleCrash(PipesMessageType.UNSPECIFIED_CRASH, fetchEmitTuple.getId(), t);
                         } finally {
+                            protocolIO.endContent();
                             if (mergedContext != null) {
                                 MetadataFilter requestFilter = mergedContext.get(MetadataFilter.class);
                                 if (requestFilter != null) {
@@ -345,9 +351,24 @@ public class ConnectionHandler implements Runnable, Closeable {
         boolean clientGone = false;
 
         while (running) {
+            // Streamed bytes: ask for what the parse has room for, take in what has come.
+            // While they flow, every wait below is short, or each piece would wait a poll.
+            boolean pumping = false;
+            if (!clientGone) {
+                try {
+                    pumping = protocolIO.pumpContent();
+                } catch (IOException e) {
+                    clientGone = true;
+                    protocolIO.endContent();
+                    LOG.debug("handlerId={}: client gone (streaming the request's bytes); keeping"
+                            + " the worker under its timeout so a runaway parse is reclaimed",
+                            handlerId);
+                }
+            }
+            long pollMillis = pumping ? 1 : 100;
             // Check for intermediate result
             if (!wroteIntermediateResult) {
-                Metadata intermediate = intermediateResult.poll(100, TimeUnit.MILLISECONDS);
+                Metadata intermediate = intermediateResult.poll(pollMillis, TimeUnit.MILLISECONDS);
                 if (intermediate != null) {
                     if (!clientGone) {
                         try {
@@ -367,9 +388,9 @@ public class ConnectionHandler implements Runnable, Closeable {
 
             // Pass on embedded documents as the parse finishes them. While they come, wait
             // on the queue rather than on the task, or each one would cost a full poll.
-            long taskWaitMillis = 100;
+            long taskWaitMillis = pollMillis;
             if (embeddedStream != null && wroteIntermediateResult) {
-                Metadata embedded = embeddedStream.poll(100, TimeUnit.MILLISECONDS);
+                Metadata embedded = embeddedStream.poll(pollMillis, TimeUnit.MILLISECONDS);
                 if (embedded != null) {
                     clientGone = writeEmbedded(fetchEmitTuple.getId(), embedded, clientGone);
                     taskWaitMillis = 0;

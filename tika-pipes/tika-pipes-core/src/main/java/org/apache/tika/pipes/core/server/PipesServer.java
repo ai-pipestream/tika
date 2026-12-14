@@ -77,6 +77,7 @@ import org.apache.tika.pipes.core.config.ConfigStore;
 import org.apache.tika.pipes.core.config.ConfigStoreFactory;
 import org.apache.tika.pipes.core.emitter.EmitterManager;
 import org.apache.tika.pipes.core.fetcher.FetcherManager;
+import org.apache.tika.pipes.core.fetcher.StreamedBytes;
 import org.apache.tika.pipes.core.protocol.ForkBootstrap;
 import org.apache.tika.pipes.core.protocol.PipesMessage;
 import org.apache.tika.pipes.core.protocol.PipesMessageType;
@@ -488,6 +489,10 @@ public class PipesServer implements AutoCloseable {
                             // ParseTimeout.getOrCreate(mergedContext) call (inside CompositeParser)
                             // sees this instance rather than racing to install its own.
                             parseTimeout = ParseTimeout.getOrCreate(mergedContext);
+                            if (pipesRequest.isStreamedBytes()) {
+                                mergedContext.set(StreamedBytes.class, new StreamedBytes(
+                                        protocolIO.startContent(parseTimeout)));
+                            }
                             tCtxMergeNanos = System.nanoTime() - ctxStart;
                         } catch (PresetNotFoundException e) {
                             // caller error, not a server fault: answer it and keep serving
@@ -518,6 +523,8 @@ public class PipesServer implements AutoCloseable {
                                 return; // handleCrash calls exit(); unreachable
                             }
                             LOG.error("Serious problem processing request", t);
+                        } finally {
+                            protocolIO.endContent();
                         }
                         break;
                     case SHUT_DOWN:
@@ -575,6 +582,9 @@ public class PipesServer implements AutoCloseable {
     /** Steady-state slice once the intermediate result is out of the way. */
     private static final long COMPLETION_POLL_MS = 100;
 
+    /** Poll interval while a request's streamed bytes are still coming. */
+    private static final long CONTENT_POLL_MS = 1;
+
     private void resetTimings() {
         tReqDeserNanos = -1;
         tCtxMergeNanos = -1;
@@ -626,6 +636,10 @@ public class PipesServer implements AutoCloseable {
         boolean wroteIntermediateResult = false;
 
         while (true) {
+            // Streamed bytes: ask for what the parse has room for, take in what has come.
+            // While they flow, every wait below is short, or each piece would wait a poll.
+            boolean pumping = protocolIO.pumpContent();
+            long pollMillis = pumping ? CONTENT_POLL_MS : COMPLETION_POLL_MS;
             // Check for intermediate result (pre-parse metadata)
             if (!wroteIntermediateResult) {
                 Metadata intermediate = intermediateResult.poll(PRE_INTERMEDIATE_POLL_MS, TimeUnit.MILLISECONDS);
@@ -645,9 +659,9 @@ public class PipesServer implements AutoCloseable {
             // long wait is pure latency on every request rather than an occasional cost.
             // Pass on embedded documents as the parse finishes them. While they come, wait
             // on the queue rather than on the task, or each one would cost a full poll.
-            long taskWaitMillis = wroteIntermediateResult ? COMPLETION_POLL_MS : 0;
+            long taskWaitMillis = wroteIntermediateResult ? pollMillis : 0;
             if (embeddedStream != null && wroteIntermediateResult) {
-                Metadata embedded = embeddedStream.poll(COMPLETION_POLL_MS, TimeUnit.MILLISECONDS);
+                Metadata embedded = embeddedStream.poll(pollMillis, TimeUnit.MILLISECONDS);
                 if (embedded != null) {
                     protocolIO.writeEmbedded(fetchEmitTuple.getId(), embedded);
                     taskWaitMillis = 0;

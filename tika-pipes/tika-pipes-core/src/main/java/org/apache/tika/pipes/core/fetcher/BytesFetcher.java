@@ -19,6 +19,7 @@ package org.apache.tika.pipes.core.fetcher;
 import java.io.IOException;
 
 import org.apache.tika.exception.TikaException;
+import org.apache.tika.io.TemporaryResources;
 import org.apache.tika.io.TikaInputStream;
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.metadata.TikaCoreProperties;
@@ -29,7 +30,7 @@ import org.apache.tika.plugins.ExtensionConfig;
 import org.apache.tika.utils.StringUtils;
 
 /**
- * Serves the bytes in the {@link InlineBytes} parse-context entry -- set by the caller
+ * Serves the bytes in the {@link InlineBytes} or {@link StreamedBytes} parse-context entry -- set by the caller
  * in-process, or planted by the server from the {@code PipesRequest} envelope -- so a host that
  * already holds the content does not have to spool it to disk purely to hand it across the
  * process boundary.
@@ -50,15 +51,21 @@ public class BytesFetcher implements Fetcher {
     public TikaInputStream fetch(String fetchKey, Metadata metadata, ParseContext parseContext)
             throws TikaException, IOException {
         InlineBytes inline = parseContext == null ? null : parseContext.get(InlineBytes.class);
-        if (inline == null || inline.getBytes() == null) {
-            throw new IOException("no inline-bytes in the ParseContext; " + FETCHER_ID +
-                    " is only usable on a request that carries its content inline");
+        StreamedBytes streamed = parseContext == null ? null
+                : parseContext.get(StreamedBytes.class);
+        boolean hasInline = inline != null && inline.getBytes() != null;
+        if (!hasInline && (streamed == null || streamed.getStream() == null)) {
+            throw new IOException("no inline-bytes or streamed bytes in the ParseContext; "
+                    + FETCHER_ID + " is only usable on a request that carries its content");
         }
         if (!StringUtils.isBlank(fetchKey)
                 && metadata.get(TikaCoreProperties.RESOURCE_NAME_KEY) == null) {
             metadata.set(TikaCoreProperties.RESOURCE_NAME_KEY, fetchKey);
         }
-        return TikaInputStream.get(inline.getBytes(), metadata);
+        if (hasInline) {
+            return TikaInputStream.get(inline.getBytes(), metadata);
+        }
+        return TikaInputStream.get(streamed.getStream(), new TemporaryResources(), metadata);
     }
 
     @Override

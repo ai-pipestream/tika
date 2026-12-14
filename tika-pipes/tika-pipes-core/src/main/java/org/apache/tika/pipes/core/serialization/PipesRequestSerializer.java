@@ -40,6 +40,9 @@ class PipesRequestSerializer extends JsonSerializer<PipesRequest> {
         if (r.isStreamEmbedded()) {
             gen.writeBooleanField(PipesRequest.STREAM_EMBEDDED, true);
         }
+        if (r.isStreamedBytes()) {
+            gen.writeBooleanField(PipesRequest.STREAMED_BYTES, true);
+        }
         gen.writeEndObject();
     }
 }

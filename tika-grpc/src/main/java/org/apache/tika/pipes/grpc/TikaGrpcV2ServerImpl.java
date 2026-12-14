@@ -22,7 +22,9 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiFunction;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 import com.google.protobuf.Any;
@@ -49,8 +51,11 @@ import org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingRequest;
 import org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingResponse;
 import org.apache.tika.grpc.v2.FetchAndParseStreamRequest;
 import org.apache.tika.grpc.v2.FetchAndParseStreamResponse;
+import org.apache.tika.grpc.v2.ParseBytesHeader;
 import org.apache.tika.grpc.v2.ParseBytesRequest;
 import org.apache.tika.grpc.v2.ParseBytesResponse;
+import org.apache.tika.grpc.v2.ParseBytesStreamRequest;
+import org.apache.tika.grpc.v2.ParseBytesStreamResponse;
 import org.apache.tika.grpc.v2.ParseStatus;
 import org.apache.tika.grpc.v2.SourceOrigin;
 import org.apache.tika.grpc.v2.TikaV2ServiceGrpc;
@@ -236,85 +241,361 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
         }
     }
 
+    /**
+     * Parses the upload while it arrives: the first chunk starts the parse, and the forked
+     * worker reads the chunks as it goes, through an {@link UploadPipe} that holds a few at a
+     * time. Nothing is written to disk and the upload is never held whole. Each embedded
+     * document is sent as the worker finishes it, then the Document. The header takes one of
+     * the {@code parseBytesMaxConcurrent} places, held until the reply is sent.
+     * <p>
+     * Once the parse has started, its thread owns the reply: a problem on the call's side (the
+     * content limit, a bad message, the client going away) stops the upload, and the parse
+     * thread closes the call with it.
+     */
+    @Override
+    public StreamObserver<ParseBytesStreamRequest> parseBytesStream(
+            StreamObserver<ParseBytesStreamResponse> responseObserver) {
+        Cancellation cancellation = cancellation(responseObserver);
+        ServerCallStreamObserver<ParseBytesStreamResponse> call =
+                responseObserver instanceof ServerCallStreamObserver<ParseBytesStreamResponse> c
+                        ? c : null;
+        if (call != null) {
+            // one message at a time, asked for only when there is room for it
+            call.disableAutoRequest();
+            call.request(1);
+        }
+        return new StreamObserver<>() {
+            private ParseBytesHeader header;
+            private ParseContext parseContext;
+            private TikaGrpcServerImpl.ParseBytesPermit permit;
+            private UploadPipe upload;
+            private boolean parsing;
+            private boolean done;
+
+            @Override
+            public void onNext(ParseBytesStreamRequest request) {
+                if (done) {
+                    return;
+                }
+                switch (request.getKindCase()) {
+                    case HEADER -> header(request.getHeader());
+                    case CHUNK -> chunk(request.getChunk());
+                    default -> fail(Status.INVALID_ARGUMENT
+                            .withDescription("a message must set header or chunk"));
+                }
+            }
+
+            private void header(ParseBytesHeader received) {
+                if (header != null) {
+                    fail(Status.INVALID_ARGUMENT.withDescription("the header was sent twice"));
+                    return;
+                }
+                header = received;
+                // Both close the call themselves when they refuse.
+                if (v1.denyPerRequestConfig(null, header.getParseContextJson(),
+                        responseObserver)) {
+                    done = true;
+                    return;
+                }
+                parseContext = v1.buildRequestParseContext(null, null,
+                        header.getParseContextJson(), responseObserver);
+                if (parseContext == null) {
+                    done = true;
+                    return;
+                }
+                try {
+                    permit = v1.admitParseBytesStream();
+                } catch (TikaGrpcServerImpl.ParseBytesBusyException e) {
+                    done = true;
+                    responseObserver.onError(retryLater(Status.RESOURCE_EXHAUSTED
+                            .withDescription(e.getMessage())));
+                    return;
+                }
+                upload = new UploadPipe(call == null ? () -> { } : () -> call.request(1),
+                        v1.streamStallTimeoutMillis());
+                if (call != null) {
+                    call.request(UploadPipe.CAPACITY);
+                }
+            }
+
+            private void chunk(ByteString chunk) {
+                if (header == null) {
+                    fail(Status.INVALID_ARGUMENT
+                            .withDescription("the first message must be the header"));
+                    return;
+                }
+                if (upload.size() + (long) chunk.size() > v1.parseBytesMaxContentBytes) {
+                    // no RetryInfo: the same content will be over the limit again
+                    fail(Status.RESOURCE_EXHAUSTED.withDescription("content exceeds the"
+                            + " ParseBytes limit of " + v1.parseBytesMaxContentBytes + " bytes"));
+                    return;
+                }
+                upload.add(chunk);
+                if (!parsing && upload.size() > 0) {
+                    parsing = true;
+                    try {
+                        v1.uploadParses.execute(this::parse);
+                    } catch (RejectedExecutionException e) {
+                        parsing = false;
+                        fail(Status.UNAVAILABLE.withDescription("the server is shutting down"));
+                    }
+                }
+            }
+
+            @Override
+            public void onError(Throwable t) {
+                // The client cancelled or failed its side; Cancellation stops a parse.
+                if (!done) {
+                    stop(Status.CANCELLED.withDescription("the client cancelled the upload"));
+                }
+            }
+
+            @Override
+            public void onCompleted() {
+                if (done) {
+                    return;
+                }
+                done = true;
+                if (header == null) {
+                    responseObserver.onError(Status.INVALID_ARGUMENT
+                            .withDescription("the first message must be the header")
+                            .asRuntimeException());
+                } else if (!parsing) {
+                    release();
+                    responseObserver.onError(Status.INVALID_ARGUMENT
+                            .withDescription("content is required")
+                            .asRuntimeException());
+                } else {
+                    upload.complete();
+                }
+            }
+
+            /** Runs on {@link TikaGrpcServerImpl#uploadParses}; owns the reply from here on. */
+            private void parse() {
+                try {
+                    String id = header.getCorrelationId();
+                    StreamingReply<ParseBytesStreamResponse> reply = new StreamingReply<>(
+                            responseObserver, cancellation, v1.streamStallTimeoutMillis(),
+                            embedded -> ParseBytesStreamResponse.newBuilder()
+                                    .setCorrelationId(id)
+                                    .setEmbedded(embedded)
+                                    .build());
+                    TikaGrpcServerImpl.ParseBytesOutcome outcome = runParseBytes(() -> {
+                        TikaGrpcServerImpl.ParseBytesOutcome parsed = v1.parseStreamed(upload,
+                                header.getResourceName(), parseContext,
+                                cancellation::dispatching, reply);
+                        // the upload's own failure says more than the parse it broke
+                        if (upload.failure() != null) {
+                            throw new UploadFailedException(upload.failure());
+                        }
+                        return parsed;
+                    }, cancellation, reply);
+                    if (outcome == null) {
+                        return;
+                    }
+                    reply.sendRemaining(outcome.embedded());
+                    if (!upload.drain()) {
+                        Status failure = upload.failure();
+                        reply.onError((failure != null ? failure : Status.CANCELLED
+                                .withDescription("interrupted reading the upload"))
+                                .asRuntimeException());
+                        return;
+                    }
+                    if (reply.isClosed() || cancellation.isCancelled()) {
+                        return;
+                    }
+                    Document.Builder document = parseBytesDocument(header, outcome,
+                            upload.size(), upload::sha256,
+                            () -> detectContentType(upload.prefix(), header.getResourceName()));
+                    reply.onNext(ParseBytesStreamResponse.newBuilder()
+                            .setCorrelationId(id)
+                            .setDocument(document)
+                            .build());
+                    reply.onCompleted();
+                } finally {
+                    release();
+                }
+            }
+
+            private void fail(Status status) {
+                if (!done) {
+                    stop(status);
+                }
+            }
+
+            /** Ends the call with {@code status}, or hands it to the parse once it runs. */
+            private void stop(Status status) {
+                done = true;
+                if (parsing) {
+                    upload.fail(status);
+                } else {
+                    release();
+                    // a cancelled call has nobody left to tell
+                    if (status.getCode() != Status.Code.CANCELLED) {
+                        responseObserver.onError(status.asRuntimeException());
+                    }
+                }
+            }
+
+            private void release() {
+                TikaGrpcServerImpl.ParseBytesPermit held = permit;
+                if (held != null) {
+                    held.close();
+                }
+            }
+        };
+    }
+
+    /** A ParseBytesStream upload that stopped: over the limit, cancelled or stalled. */
+    private static final class UploadFailedException extends RuntimeException {
+        private final Status status;
+
+        UploadFailedException(Status status) {
+            super(status.getDescription());
+            this.status = status;
+        }
+    }
+
     private void parseBytes(ParseBytesRequest request,
                             StreamObserver<ParseBytesResponse> responseObserver,
                             Cancellation cancellation, ParseContext parseContext,
                             TikaGrpcServerImpl.ParseBytesPermit permit) {
-        TikaGrpcServerImpl.ParseBytesOutcome parseBytesOutcome;
-        if (!cancellation.begin()) {
+        // newInput() reads the bytes protobuf already holds without copying them.
+        TikaGrpcServerImpl.ParseBytesOutcome outcome = runParseBytes(() -> v1.parseAdmitted(
+                request.getContent().newInput(),
+                request.getContent().size(),
+                request.getResourceName(),
+                parseContext,
+                cancellation::dispatching,
+                permit), cancellation, responseObserver);
+        if (outcome == null) {
             return;
         }
+        Document.Builder document = parseBytesDocument(header(request), outcome,
+                request.getContent().size(), () -> sha256Hex(request.getContent()),
+                () -> detectContentType(request.getContent(), request.getResourceName()));
+        for (Metadata embedded : outcome.embedded()) {
+            document.addEmbedded(DocumentBuilder.buildEmbedded(embedded));
+        }
+        ParseBytesResponse.Builder response = ParseBytesResponse.newBuilder()
+                .setDocument(document);
+        if (!request.getCorrelationId().isEmpty()) {
+            response.setCorrelationId(request.getCorrelationId());
+        }
+        responseObserver.onNext(response.build());
+        responseObserver.onCompleted();
+    }
+
+    /** Parses ParseBytes content and returns its outcome. */
+    @FunctionalInterface
+    private interface ParseBytesCall {
+        TikaGrpcServerImpl.ParseBytesOutcome run() throws IOException;
+    }
+
+    /**
+     * Runs {@code parse} for a ParseBytes call and returns its outcome, or {@code null} when
+     * the call was cancelled or has been closed with an error: a full spool, an invalid
+     * request, an interrupted parse or a {@link #serviceFailure(String)}.
+     */
+    private TikaGrpcServerImpl.ParseBytesOutcome runParseBytes(ParseBytesCall parse,
+                                                               Cancellation cancellation,
+                                                               StreamObserver<?> responseObserver) {
+        if (!cancellation.begin()) {
+            return null;
+        }
+        TikaGrpcServerImpl.ParseBytesOutcome outcome;
         try {
-            // newInput() reads the bytes protobuf already holds without copying them.
-            parseBytesOutcome = v1.parseAdmitted(
-                    request.getContent().newInput(),
-                    request.getContent().size(),
-                    request.getResourceName(),
-                    parseContext,
-                    cancellation::dispatching,
-                    permit);
+            outcome = parse.run();
+        } catch (UploadFailedException e) {
+            responseObserver.onError(e.status.asRuntimeException());
+            return null;
         } catch (TikaGrpcServerImpl.ParseBytesSpoolException e) {
             // The server's disk, not the request: a full or unwritable spool directory.
             LOG.warn("could not stage ParseBytes content", e.getCause());
             responseObserver.onError(retryLater(Status.RESOURCE_EXHAUSTED
                     .withDescription(e.getMessage())));
-            return;
+            return null;
         } catch (IllegalArgumentException e) {
             responseObserver.onError(Status.INVALID_ARGUMENT
                     .withDescription(e.getMessage())
                     .asRuntimeException());
-            return;
+            return null;
         } catch (Exception e) {
             closeFailed("ParseBytes", e, cancellation, responseObserver);
-            return;
+            return null;
         } finally {
             cancellation.end();
         }
         if (cancellation.isCancelled()) {
-            return;
+            return null;
         }
-        if (parseBytesOutcome == null) {
+        if (outcome == null) {
             // The parse was interrupted, so there is no Document to return.
             responseObserver.onError(Status.UNAVAILABLE
                     .withDescription("parse was interrupted before a reply could be built")
                     .asRuntimeException());
-            return;
+            return null;
         }
-        Status failure = serviceFailure(parseBytesOutcome.status());
+        Status failure = serviceFailure(outcome.status());
         if (failure != null) {
-            responseObserver.onError(serviceFailureException(parseBytesOutcome.status(),
+            responseObserver.onError(serviceFailureException(outcome.status(),
                     failure.withDescription(serviceFailureDescription(
-                            parseBytesOutcome.status(), "ParseBytes content", null))));
-            return;
+                            outcome.status(), "ParseBytes content", null))));
+            return null;
         }
+        return outcome;
+    }
+
+    /** A ParseBytesRequest's fields other than the content. */
+    private static ParseBytesHeader header(ParseBytesRequest request) {
+        return ParseBytesHeader.newBuilder()
+                .setCorrelationId(request.getCorrelationId())
+                .setResourceName(request.getResourceName())
+                .setSourceUri(request.getSourceUri())
+                .setEffectiveUri(request.getEffectiveUri())
+                .setBaseUri(request.getBaseUri())
+                .setTruncated(request.getTruncated())
+                .setParseContextJson(request.getParseContextJson())
+                .build();
+    }
+
+    /**
+     * The Document for ParseBytes content of {@code size} bytes, without its embedded
+     * documents. {@code sha256} and {@code detected} are asked only when the parse recorded
+     * no digest or content type.
+     */
+    private static Document.Builder parseBytesDocument(ParseBytesHeader header,
+                                                       TikaGrpcServerImpl.ParseBytesOutcome outcome,
+                                                       long size, Supplier<String> sha256,
+                                                       Supplier<String> detected) {
         Document.Builder document = DocumentBuilder.build(
-                        parseBytesOutcome.primary(),
-                        request.getCorrelationId(),
-                        parseBytesOutcome.status(),
-                        parseBytesOutcome.diagnostic(),
-                        parseBytesOutcome.fetchParseTimeMs())
+                        outcome.primary(),
+                        header.getCorrelationId(),
+                        outcome.status(),
+                        outcome.diagnostic(),
+                        outcome.fetchParseTimeMs())
                 .toBuilder();
         SourceOrigin.Builder origin = document.getOriginBuilder();
-        if (!request.getResourceName().isBlank()) {
-            origin.setFilename(request.getResourceName().trim());
+        if (!header.getResourceName().isBlank()) {
+            origin.setFilename(header.getResourceName().trim());
         }
-        origin.setByteSize(request.getContent().size());
-        if (!request.getSourceUri().isBlank()) {
-            origin.setSourceUri(request.getSourceUri());
+        origin.setByteSize(size);
+        if (!header.getSourceUri().isBlank()) {
+            origin.setSourceUri(header.getSourceUri());
         }
-        if (!request.getEffectiveUri().isBlank()) {
-            origin.setEffectiveUri(request.getEffectiveUri());
+        if (!header.getEffectiveUri().isBlank()) {
+            origin.setEffectiveUri(header.getEffectiveUri());
         }
-        if (!request.getBaseUri().isBlank()) {
-            origin.setBaseUri(request.getBaseUri());
+        if (!header.getBaseUri().isBlank()) {
+            origin.setBaseUri(header.getBaseUri());
         }
-        origin.setTruncated(request.getTruncated());
+        origin.setTruncated(header.getTruncated());
         // A parser can recover cut-off bytes without any sign of it (PDFBox rebuilds a PDF
         // whose trailer is gone and loses the Info dictionary, title included), so a
         // "success" on bytes the caller says are incomplete is a partial result.
         // Whatever the status, the Document says the bytes were cut; only a success
         // changes, to PARTIAL. A FAILED parse stays FAILED.
-        if (request.getTruncated()) {
+        if (header.getTruncated()) {
             ParseStatus.Builder status = document.getStatusBuilder();
             if (status.getStatus() == ParseStatus.Status.STATUS_SUCCESS) {
                 status.setStatus(ParseStatus.Status.STATUS_PARTIAL);
@@ -326,25 +607,16 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
         // digest the pipeline recorded in another form (another algorithm, upper case,
         // base32) is replaced: origin.sha256 is always lowercase hex SHA-256.
         if (!isSha256Hex(origin.getSha256())) {
-            origin.setSha256(sha256Hex(request.getContent()));
+            origin.setSha256(sha256.get());
         }
         document.setOrigin(origin);
-        for (Metadata embedded : parseBytesOutcome.embedded()) {
-            document.addEmbedded(DocumentBuilder.buildEmbedded(embedded));
-        }
         if (document.getContentType().isEmpty()) {
-            String detected = detectContentType(request.getContent(), request.getResourceName());
-            if (detected != null) {
-                document.setContentType(detected);
+            String type = detected.get();
+            if (type != null) {
+                document.setContentType(type);
             }
         }
-        ParseBytesResponse.Builder response = ParseBytesResponse.newBuilder()
-                .setDocument(document);
-        if (!request.getCorrelationId().isEmpty()) {
-            response.setCorrelationId(request.getCorrelationId());
-        }
-        responseObserver.onNext(response.build());
-        responseObserver.onCompleted();
+        return document;
     }
 
     static final String TRUNCATED_BY_CALLER = "content was truncated by the caller; metadata"

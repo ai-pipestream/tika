@@ -49,6 +49,15 @@ service TikaV2Service {
   // Parses the bytes sent in the request, without a fetcher, and returns the same
   // Document as FetchAndParse.
   rpc ParseBytes(ParseBytesRequest) returns (ParseBytesResponse) {}
+
+  // ParseBytes as a stream both ways, so neither the content nor the reply has to fit
+  // one message: send the header, then the content in chunks of any size, then close.
+  // The parse starts with the first chunk and reads the content as it arrives; nothing
+  // is written to disk. The reply is one message for each embedded document, sent as
+  // soon as the parse finishes it, then the Document last, with embedded left empty.
+  // Errors are the same as ParseBytes'.
+  rpc ParseBytesStream(stream ParseBytesStreamRequest)
+      returns (stream ParseBytesStreamResponse) {}
 }
 
 // Each RPC has its own request and response message so it can change on its own. Today
@@ -158,4 +167,35 @@ message ParseBytesRequest {
 message ParseBytesResponse {
   string correlation_id = 1;
   Document document = 2;
+}
+
+message ParseBytesStreamRequest {
+  oneof kind {
+    // First, exactly once.
+    ParseBytesHeader header = 1;
+    // Then the content, in order. Together at most the server's
+    // parseBytesMaxContentBytes.
+    bytes chunk = 2;
+  }
+}
+
+// Everything a ParseBytesRequest carries except the content, with the same meaning.
+message ParseBytesHeader {
+  string correlation_id = 1;
+  string resource_name = 2;
+  string source_uri = 3;
+  string effective_uri = 4;
+  string base_uri = 5;
+  bool truncated = 6;
+  string parse_context_json = 7;
+}
+
+message ParseBytesStreamResponse {
+  string correlation_id = 1;
+  oneof part {
+    // Last: the Document, with embedded left empty.
+    Document document = 2;
+    // First, each embedded document, in the order the parse finishes them.
+    EmbeddedDocument embedded = 3;
+  }
 }

@@ -39,6 +39,7 @@
     <module>tika-pipes-gcs</module>
     <module>tika-pipes-google-drive</module>
     <module>tika-pipes-http</module>
+    <module>tika-pipes-http-stream</module>
     <module>tika-pipes-jdbc</module>
     <module>tika-pipes-json</module>
     <module>tika-pipes-kafka</module>

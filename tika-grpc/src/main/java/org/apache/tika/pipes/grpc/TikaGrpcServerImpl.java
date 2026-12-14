@@ -24,6 +24,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -59,6 +61,7 @@ import org.apache.tika.pipes.api.fetcher.FetchKey;
 import org.apache.tika.pipes.api.fetcher.Fetcher;
 import org.apache.tika.pipes.api.fetcher.FetcherFactory;
 import org.apache.tika.pipes.api.pipesiterator.PipesIteratorFactory;
+import org.apache.tika.pipes.core.EmbeddedResultListener;
 import org.apache.tika.pipes.core.EmitStrategy;
 import org.apache.tika.pipes.core.EmitStrategyConfig;
 import org.apache.tika.pipes.core.Lease;
@@ -70,7 +73,9 @@ import org.apache.tika.pipes.core.config.ConfigStore;
 import org.apache.tika.pipes.core.config.ConfigStoreFactory;
 import org.apache.tika.pipes.core.config.DefaultPluginsDir;
 import org.apache.tika.pipes.core.config.InMemoryConfigStore;
+import org.apache.tika.pipes.core.fetcher.BytesFetcher;
 import org.apache.tika.pipes.core.fetcher.FetcherManager;
+import org.apache.tika.pipes.core.fetcher.StreamedBytes;
 import org.apache.tika.pipes.grpc.proto.DeleteFetcherReply;
 import org.apache.tika.pipes.grpc.proto.DeleteFetcherRequest;
 import org.apache.tika.pipes.grpc.proto.DeletePipesIteratorReply;
@@ -119,6 +124,16 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
     int parseBytesMaxConcurrent;
     Semaphore parseBytesAdmission;
     ParseBytesSpool spool;
+    /**
+     * ParseBytesStream parses run here, off the call's own executor, which has to keep
+     * delivering the upload's chunks while the worker reads them. Bounded by
+     * {@code parseBytesMaxConcurrent}: each upload holds one of those places.
+     */
+    final ExecutorService uploadParses = Executors.newCachedThreadPool(runnable -> {
+        Thread thread = new Thread(runnable, "tika-grpc-upload-parse");
+        thread.setDaemon(true);
+        return thread;
+    });
     FetcherManager fetcherManager;
     ConfigStore configStore;
     Path tikaConfigPath;
@@ -766,10 +781,73 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         return stageAndParse(bounded, resourceNameHint, requestContext, dispatch);
     }
 
+    /**
+     * Takes one of the {@code parseBytesMaxConcurrent} places for a ParseBytesStream
+     * request, whose size is known only once its chunks are in. The caller checks the size
+     * against {@code parseBytesMaxContentBytes} as the chunks arrive.
+     *
+     * @throws ParseBytesBusyException when no place is free
+     */
+    ParseBytesPermit admitParseBytesStream() {
+        if (!parseBytesAdmission.tryAcquire()) {
+            throw new ParseBytesBusyException();
+        }
+        return new ParseBytesPermit(parseBytesAdmission);
+    }
+
     /** See {@link TikaGrpcConfig#getStreamStallTimeoutMillis()}. */
     long streamStallTimeoutMillis() {
         return tikaGrpcConfig == null ? TikaGrpcConfig.DEFAULT_STREAM_STALL_TIMEOUT_MILLIS
                 : tikaGrpcConfig.getStreamStallTimeoutMillis();
+    }
+
+    /**
+     * Parses a ParseBytesStream upload while it arrives: the forked worker reads
+     * {@code content} piece by piece as it parses, so nothing is staged in memory or on disk.
+     * Each embedded document goes to {@code listener} as the worker finishes it; the outcome's
+     * embedded list holds only what the worker did not stream.
+     *
+     * @return {@code null} when the thread was interrupted or {@code dispatch} refused
+     */
+    ParseBytesOutcome parseStreamed(InputStream content, String resourceNameHint,
+                                    ParseContext requestContext, Dispatch dispatch,
+                                    EmbeddedResultListener listener) {
+        String hint = resourceNameHint == null || resourceNameHint.isBlank()
+                ? "" : resourceNameHint.trim();
+        Metadata tikaMetadata = new Metadata();
+        if (!hint.isEmpty()) {
+            tikaMetadata.set(TikaCoreProperties.RESOURCE_NAME_KEY, hint);
+        }
+        long fetchParseStart = System.nanoTime();
+        ParseContext parseContext = requestContext == null ? new ParseContext() : requestContext;
+        parseContext.set(EmitStrategyConfig.class,
+                new EmitStrategyConfig(EmitStrategy.PASSBACK_ALL));
+        parseContext.set(EmbeddedResultListener.class, listener);
+        parseContext.set(StreamedBytes.class, new StreamedBytes(content));
+        FetchKey fetchKey = new FetchKey(BytesFetcher.FETCHER_ID, hint);
+        try {
+            FetchParseOutcome outcome = executeTuple(new FetchEmitTuple(
+                    hint,
+                    fetchKey,
+                    new EmitKey(),
+                    tikaMetadata,
+                    parseContext,
+                    FetchEmitTuple.ON_PARSE_EXCEPTION.SKIP), fetchParseStart, dispatch);
+            if (outcome == null) {
+                return null;
+            }
+            return new ParseBytesOutcome(
+                    ParseBytesSpool.scrub(outcome.primary(), resourceNameHint),
+                    outcome.embedded(),
+                    outcome.status(),
+                    outcome.diagnostic(),
+                    outcome.fetchParseTimeMs());
+        } catch (PipesException | IOException e) {
+            throw new RuntimeException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
     }
 
     /** One of the {@code parseBytesMaxConcurrent} places; closing it again does nothing. */
@@ -1271,6 +1349,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
             if (spool != null) {
                 spool.release(configStore);
             }
+            uploadParses.shutdownNow();
         } finally {
             shutdown();
         }

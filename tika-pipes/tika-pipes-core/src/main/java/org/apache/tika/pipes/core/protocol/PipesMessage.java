@@ -20,6 +20,9 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Locale;
 
 /**
@@ -159,6 +162,34 @@ public record PipesMessage(PipesMessageType type, byte[] payload) {
 
     public static PipesMessage embeddedResult(byte[] payload) {
         return new PipesMessage(PipesMessageType.EMBEDDED_RESULT, payload);
+    }
+
+    /** Asks for the next piece of the request's bytes, at most {@code maxBytes}. */
+    public static PipesMessage contentRequest(int maxBytes) {
+        return new PipesMessage(PipesMessageType.CONTENT_REQUEST,
+                ByteBuffer.allocate(Integer.BYTES).putInt(maxBytes).array());
+    }
+
+    /** The {@code maxBytes} of a {@link #contentRequest(int)}. */
+    public int requestedBytes() throws IOException {
+        if (type != PipesMessageType.CONTENT_REQUEST || payload.length != Integer.BYTES) {
+            throw new IOException("not a content request: " + type);
+        }
+        return ByteBuffer.wrap(payload).getInt();
+    }
+
+    public static PipesMessage contentChunk(byte[] bytes, int length) {
+        return new PipesMessage(PipesMessageType.CONTENT_CHUNK,
+                length == bytes.length ? bytes : Arrays.copyOf(bytes, length));
+    }
+
+    public static PipesMessage contentEnd() {
+        return new PipesMessage(PipesMessageType.CONTENT_END, EMPTY);
+    }
+
+    public static PipesMessage contentError(String reason) {
+        return new PipesMessage(PipesMessageType.CONTENT_ERROR,
+                (reason == null ? "" : reason).getBytes(StandardCharsets.UTF_8));
     }
 
     public static PipesMessage startupFailed(byte[] payload) {

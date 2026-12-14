@@ -224,31 +224,9 @@ final class ParseBytesSpool {
             return fetchKey;
         }
 
-        /**
-         * Copies {@code parsed} without what the spool file adds: its path under
-         * {@link TikaCoreProperties#SOURCE_PATH}, and its name as the resource name when the
-         * caller sent none. Returns {@code null} for {@code null}, which means the forked pipes
-         * worker returned no metadata.
-         */
+        /** See {@link ParseBytesSpool#scrub(Metadata, String)}. */
         Metadata scrub(Metadata parsed) {
-            if (parsed == null) {
-                return null;
-            }
-            Metadata copy = new Metadata();
-            String sourcePath = TikaCoreProperties.SOURCE_PATH.getName();
-            String resourceName = TikaCoreProperties.RESOURCE_NAME_KEY.getName();
-            boolean dropResourceName = resourceNameHint.isEmpty();
-            for (String name : parsed.names()) {
-                if (name.equals(sourcePath) || (dropResourceName && name.equals(resourceName))) {
-                    continue;
-                }
-                for (String value : parsed.getValues(name)) {
-                    // addTrusted: plain writes refuse reserved keys such as the parser chain
-                    // and the digest.
-                    copy.addTrusted(name, value);
-                }
-            }
-            return copy;
+            return ParseBytesSpool.scrub(parsed, resourceNameHint);
         }
 
         /** Deletes the spool file, if any. Closing it again does nothing. */
@@ -269,6 +247,33 @@ final class ParseBytesSpool {
                 }
             }
         }
+    }
+
+    /**
+     * Copies {@code parsed} without what a spool file adds: its path under
+     * {@link TikaCoreProperties#SOURCE_PATH}, and its name as the resource name when the
+     * caller sent none ({@code resourceNameHint} blank). Returns {@code null} for
+     * {@code null}, which means the forked pipes worker returned no metadata.
+     */
+    static Metadata scrub(Metadata parsed, String resourceNameHint) {
+        if (parsed == null) {
+            return null;
+        }
+        Metadata copy = new Metadata();
+        String sourcePath = TikaCoreProperties.SOURCE_PATH.getName();
+        String resourceName = TikaCoreProperties.RESOURCE_NAME_KEY.getName();
+        boolean dropResourceName = resourceNameHint == null || resourceNameHint.isBlank();
+        for (String name : parsed.names()) {
+            if (name.equals(sourcePath) || (dropResourceName && name.equals(resourceName))) {
+                continue;
+            }
+            for (String value : parsed.getValues(name)) {
+                // addTrusted: plain writes refuse reserved keys such as the parser chain
+                // and the digest.
+                copy.addTrusted(name, value);
+            }
+        }
+        return copy;
     }
 
     private static void deleteRecursively(Path dir) {

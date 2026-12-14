@@ -70,6 +70,8 @@ IDs you configure yourself may contain only letters, digits, `.`, `_` and `-`, a
 
 A host that already holds a document -- tika-server serving `/tika`, or an application calling `PipesForkParser` with an in-memory stream -- does not have to write it to disk for the forked worker to read. Content at or below xref:pipes/configuration.adoc#payload-limits[`maxInlineBytes`] travels inside the request and is served in the worker by the built-in `\_\_bytes` fetcher; larger content is written once to a file instead. A stream that is already backed by a file always keeps its file.
 
+A host can also hand the worker a stream it is still receiving, of any size, by putting a `StreamedBytes` in the tuple's `ParseContext` and fetching with the `\_\_bytes` fetcher id. The worker then reads the document through its connection to the parent, asking for a few 256 KiB pieces at a time as the parser needs them, and nothing is written to disk. tika-grpc's `ParseBytesStream` uses this for uploads. Each piece that arrives counts as progress for the timeouts; a stream that fails fails the parse with its reason, and a parser that stops early leaves the rest unread.
+
 This is automatic and needs no configuration. `\_\_bytes` is not declarable in a config file and cannot be named by a request. The payload itself has no request-suppliable form either: it travels beside the tuple in the host's parent-to-worker request envelope, never as a tuple field (`inlineBytes` in a request tuple is rejected). The IPC wire format is internal and same-version-only; parent and worker run from the same classpath by default, and a version-skewed worker classpath (a `-cp` override in `forkedJvmArgs`) is unsupported.
 
 [#plugins]
@@ -98,6 +100,10 @@ This is automatic and needs no configuration. `\_\_bytes` is not declarable in a
 |xref:pipes/plugins/http.adoc[HTTP]
 |`http-fetcher`
 |HTTP(S) with basic / JWT auth.
+
+|xref:pipes/plugins/http-stream.adoc[HTTP Stream]
+|`http-stream-fetcher`
+|HTTP(S), body streamed to the parser with no temp file.
 
 |xref:pipes/plugins/google-drive.adoc[Google Drive]
 |`google-drive-fetcher`
