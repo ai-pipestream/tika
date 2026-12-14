@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 
 import org.apache.tika.digest.DigestDef;
 import org.apache.tika.grpc.v2.Document;
+import org.apache.tika.grpc.v2.EmbeddedDocument;
 import org.apache.tika.grpc.v2.MetadataValue;
 import org.apache.tika.grpc.v2.ParseStatus;
 import org.apache.tika.metadata.HttpHeaders;
@@ -361,6 +362,48 @@ class DocumentBuilderTest extends ParseFixtureSupport {
         assertTrue(document.getExtraList().stream()
                         .noneMatch(f -> f.getKey().equals(TikaCoreProperties.DESCRIPTION.getName())),
                 "a single-valued key is consumed by its typed field");
+    }
+
+    @Test
+    void embeddedDocumentKeepsItsPathStatusAndTypedFields() {
+        Metadata page = new Metadata();
+        page.set(HttpHeaders.CONTENT_TYPE, "text/html; charset=UTF-8");
+        page.set(TikaCoreProperties.TITLE, "A page");
+        page.set(TikaCoreProperties.EMBEDDED_RESOURCE_PATH, "/record-1");
+        page.add(TikaCoreProperties.TIKA_PARSED_BY, "org.apache.tika.parser.DefaultParser");
+        page.add(TikaCoreProperties.TIKA_PARSED_BY, "org.apache.tika.parser.html.JSoupParser");
+        page.set(PagedText.N_PAGES, 3);
+
+        EmbeddedDocument embedded = DocumentBuilder.buildEmbedded(page);
+
+        assertEquals("/record-1", embedded.getPath());
+        assertEquals("text/html; charset=UTF-8", embedded.getContentType());
+        assertEquals("A page", embedded.getMetadata().getTitle());
+        assertEquals(ParseStatus.Status.STATUS_SUCCESS, embedded.getStatus().getStatus());
+        assertEquals(2, embedded.getStatus().getParsersUsedCount());
+        assertEquals(List.of(3L), embedded.getExtraList().stream()
+                .filter(f -> f.getKey().equals(PagedText.N_PAGES.getName()))
+                .findFirst().orElseThrow().getValue().getIntegers().getValuesList());
+        assertTrue(embedded.getExtraList().stream().noneMatch(f -> f.getKey()
+                        .equals(TikaCoreProperties.EMBEDDED_RESOURCE_PATH.getName())),
+                "the path is a field, not an extra key");
+    }
+
+    @Test
+    void embeddedExceptionMakesTheChildPartial() {
+        Metadata child = new Metadata();
+        child.set(HttpHeaders.CONTENT_TYPE, "application/pdf");
+        child.set(TikaCoreProperties.EMBEDDED_RESOURCE_PATH, "/broken.pdf");
+        child.set(TikaCoreProperties.EMBEDDED_EXCEPTION,
+                "org.apache.tika.exception.TikaException: bad xref\n\tat Somewhere.java:1");
+
+        EmbeddedDocument embedded = DocumentBuilder.buildEmbedded(child);
+
+        assertEquals(ParseStatus.Status.STATUS_PARTIAL, embedded.getStatus().getStatus());
+        assertEquals(List.of("org.apache.tika.exception.TikaException: bad xref"),
+                embedded.getStatus().getErrorsList());
+        assertTrue(embedded.getExtraList().stream().noneMatch(f -> f.getKey()
+                .equals(TikaCoreProperties.EMBEDDED_EXCEPTION.getName())));
     }
 
     private static MetadataValue extra(Document document, String key) {

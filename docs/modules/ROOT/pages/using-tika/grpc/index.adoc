@@ -27,6 +27,12 @@ The service definition lives in `tika-grpc/src/main/proto/tika.proto`. Clients r
 (`FetchAndParseServerSideStreaming`, `FetchAndParseBiDirectionalStreaming`) return the same reply
 type.
 
+== Parsers in other services
+
+A parser can live in its own gRPC service, in any language, and join Tika as a jar
+dropped into the `tika.extras.dir` directory. See
+xref:using-tika/grpc/grpc-parsers.adoc[Tutorial: A FastWARC Parser for Tika].
+
 == Concurrency
 
 `FetchAndParse` and its streaming variants run on a pool of forked JVMs sized by

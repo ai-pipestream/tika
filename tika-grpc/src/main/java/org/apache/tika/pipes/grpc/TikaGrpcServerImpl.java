@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Semaphore;
@@ -604,6 +605,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         long fetchParseTimeMs = (System.nanoTime() - fetchParseStart) / 1_000_000L;
         Map<String, String> fields = new LinkedHashMap<>();
         Metadata primary = null;
+        List<Metadata> embedded = List.of();
         if (pipesResult.emitData() != null && pipesResult.emitData().getMetadataList() != null) {
             for (Metadata metadata : pipesResult.emitData().getMetadataList()) {
                 for (String name : metadata.names()) {
@@ -613,8 +615,10 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
                     }
                 }
             }
-            if (!pipesResult.emitData().getMetadataList().isEmpty()) {
-                primary = pipesResult.emitData().getMetadataList().get(0);
+            List<Metadata> list = pipesResult.emitData().getMetadataList();
+            if (!list.isEmpty()) {
+                primary = list.get(0);
+                embedded = list.subList(1, list.size());
             }
         }
         String errorMessage = null;
@@ -629,6 +633,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
                 diagnostic(pipesResult, exceptionReportingConfigured),
                 fields,
                 primary,
+                embedded,
                 fetchParseTimeMs);
     }
 
@@ -810,6 +815,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
             }
             return new ParseBytesOutcome(
                     payload.scrub(outcome.primary()),
+                    outcome.embedded(),
                     outcome.status(),
                     spool.scrub(outcome.diagnostic()),
                     outcome.fetchParseTimeMs());
@@ -879,8 +885,12 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
      * worker returned no metadata. {@code diagnostic} is the outcome's diagnostic with the
      * spool directory taken out, or {@code null}.
      */
-    record ParseBytesOutcome(Metadata primary, String status, String diagnostic,
-                             long fetchParseTimeMs) {
+    record ParseBytesOutcome(Metadata primary, List<Metadata> embedded, String status,
+                             String diagnostic, long fetchParseTimeMs) {
+        ParseBytesOutcome(Metadata primary, String status, String diagnostic,
+                          long fetchParseTimeMs) {
+            this(primary, List.of(), status, diagnostic, fetchParseTimeMs);
+        }
     }
 
     /**
@@ -908,7 +918,13 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
             String diagnostic,
             Map<String, String> fields,
             Metadata primary,
+            List<Metadata> embedded,
             long fetchParseTimeMs) {
+        FetchParseOutcome(String fetchKey, String status, String errorMessage, String diagnostic,
+                          Map<String, String> fields, Metadata primary, long fetchParseTimeMs) {
+            this(fetchKey, status, errorMessage, diagnostic, fields, primary, List.of(),
+                    fetchParseTimeMs);
+        }
     }
 
     @SuppressWarnings("raw")

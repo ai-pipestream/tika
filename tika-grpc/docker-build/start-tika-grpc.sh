@@ -18,6 +18,11 @@ echo "Tika Version: ${TIKA_VERSION}"
 echo "Tika Plugins:"
 ls "/tika/plugins"
 echo "Tika gRPC Port: ${TIKA_GRPC_PORT}"
+# jars mounted here, such as gRPC parser plugins, join the forked parsers' classpath
+if [ -d /tika-extras ]; then
+  echo "Tika Extras:"
+  ls /tika-extras
+fi
 
 CONFIG_ARGS=()
 if [ -n "${TIKA_CONFIG:-}" ]; then
@@ -37,6 +42,7 @@ exec java \
   --add-opens=java.base/java.util=ALL-UNNAMED \
   --add-opens=java.base/java.lang=ALL-UNNAMED \
   -Djava.net.preferIPv4Stack=true \
+  -Dtika.extras.dir=/tika-extras \
   -jar "/tika/libs/tika-grpc-${TIKA_VERSION}.jar" \
   "${CONFIG_ARGS[@]}" \
   -p "${TIKA_GRPC_PORT}" \
