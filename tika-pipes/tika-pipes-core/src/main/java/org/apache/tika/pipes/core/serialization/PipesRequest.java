@@ -18,6 +18,7 @@ package org.apache.tika.pipes.core.serialization;
 
 import org.apache.tika.parser.ParseContext;
 import org.apache.tika.pipes.api.FetchEmitTuple;
+import org.apache.tika.pipes.core.EmbeddedResultListener;
 import org.apache.tika.pipes.core.fetcher.InlineBytes;
 
 /**
@@ -37,12 +38,21 @@ public final class PipesRequest {
 
     static final String TUPLE = "tuple";
 
+    /** Wire name of the flag that asks for embedded documents one at a time. */
+    static final String STREAM_EMBEDDED = "streamEmbedded";
+
     private final FetchEmitTuple tuple;
     private final byte[] inlineBytes;
+    private final boolean streamEmbedded;
 
     PipesRequest(FetchEmitTuple tuple, byte[] inlineBytes) {
+        this(tuple, inlineBytes, false);
+    }
+
+    PipesRequest(FetchEmitTuple tuple, byte[] inlineBytes, boolean streamEmbedded) {
         this.tuple = tuple;
         this.inlineBytes = inlineBytes;
+        this.streamEmbedded = streamEmbedded;
     }
 
     /**
@@ -53,15 +63,18 @@ public final class PipesRequest {
     public static PipesRequest of(FetchEmitTuple t) {
         ParseContext ctx = t.getParseContext();
         InlineBytes inline = ctx == null ? null : ctx.get(InlineBytes.class);
-        if (inline == null) {
+        boolean stream = ctx != null && ctx.get(EmbeddedResultListener.class) != null;
+        if (inline == null && !stream) {
             return new PipesRequest(t, null);
         }
+        // the listener lives in this JVM; the worker only learns that one is waiting
         ParseContext copy = new ParseContext();
         copy.copyFrom(ctx);
         copy.set(InlineBytes.class, null);
+        copy.set(EmbeddedResultListener.class, null);
         FetchEmitTuple stripped = new FetchEmitTuple(t.getId(), t.getFetchKey(), t.getEmitKey(),
                 t.getMetadata(), copy, t.getOnParseException(), t.getPresetName());
-        return new PipesRequest(stripped, inline.getBytes());
+        return new PipesRequest(stripped, inline == null ? null : inline.getBytes(), stream);
     }
 
     /** Plants the payload into the worker's context for BytesFetcher; no-op without one. */
@@ -77,5 +90,10 @@ public final class PipesRequest {
 
     public byte[] getInlineBytes() {
         return inlineBytes;
+    }
+
+    /** Whether the client waits for each embedded document on its own. */
+    public boolean isStreamEmbedded() {
+        return streamEmbedded;
     }
 }

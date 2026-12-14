@@ -38,6 +38,8 @@ class PipesRequestDeserializer extends JsonDeserializer<PipesRequest> {
         FetchEmitTuple tuple = p.getCodec().treeToValue(tupleNode, FetchEmitTuple.class);
         JsonNode bytesNode = root.get(PipesRequest.INLINE_BYTES);
         byte[] inlineBytes = bytesNode == null ? null : bytesNode.binaryValue();
-        return new PipesRequest(tuple, inlineBytes);
+        JsonNode streamNode = root.get(PipesRequest.STREAM_EMBEDDED);
+        boolean streamEmbedded = streamNode != null && streamNode.asBoolean(false);
+        return new PipesRequest(tuple, inlineBytes, streamEmbedded);
     }
 }

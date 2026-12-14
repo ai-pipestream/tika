@@ -37,6 +37,9 @@ class PipesRequestSerializer extends JsonSerializer<PipesRequest> {
         if (r.getInlineBytes() != null) {
             gen.writeBinaryField(PipesRequest.INLINE_BYTES, r.getInlineBytes());
         }
+        if (r.isStreamEmbedded()) {
+            gen.writeBooleanField(PipesRequest.STREAM_EMBEDDED, true);
+        }
         gen.writeEndObject();
     }
 }

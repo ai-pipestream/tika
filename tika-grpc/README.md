@@ -136,6 +136,14 @@ at once with `RESOURCE_EXHAUSTED` and a `google.rpc.RetryInfo`, before its conte
 written to a temporary file, so a burst of large requests cannot pile up in heap or
 fill `java.io.tmpdir` while they wait.
 
+### Streaming
+
+`FetchAndParseStream` sends each embedded document (a WARC's records, a zip's entries)
+as soon as the worker finishes it, then the `Document` last, at the pace the client
+reads. A client that reads nothing for `streamStallTimeoutMillis` (60 s by default;
+keep it below the pipes `progressTimeoutMillis`) gets `RESOURCE_EXHAUSTED`. See
+[docs/parse-bytes.md](docs/parse-bytes.md#streaming-embedded-documents).
+
 ### Message size
 
 By default the server's inbound message limit is the ParseBytes content limit plus
@@ -171,6 +179,7 @@ The defaults, and what they cost:
 | `parseBytesMaxContentBytes` | 256 MiB | the largest ParseBytes content |
 | `maxInboundMessageBytes` | content limit + 1 MiB (257 MiB) | heap per request gRPC is reading; about 3x this for one request |
 | `parseBytesMaxConcurrent` | 2 x `pipes.numClients` (8 when `numClients` is derived) | each admitted request holds its content in heap until its reply, and its spool file until its parse ends: up to 8 x 256 MiB = 2 GiB of each |
+| `streamStallTimeoutMillis` | 60000 | how long `FetchAndParseStream` waits for a client that reads nothing; the worker waits too |
 
 At startup the server logs a warning when the maximum heap is below three times the
 inbound limit, or below `parseBytesMaxConcurrent` x `parseBytesMaxContentBytes`, and

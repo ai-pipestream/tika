@@ -47,6 +47,8 @@ import org.apache.tika.grpc.v2.FetchAndParseRequest;
 import org.apache.tika.grpc.v2.FetchAndParseResponse;
 import org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingRequest;
 import org.apache.tika.grpc.v2.FetchAndParseServerSideStreamingResponse;
+import org.apache.tika.grpc.v2.FetchAndParseStreamRequest;
+import org.apache.tika.grpc.v2.FetchAndParseStreamResponse;
 import org.apache.tika.grpc.v2.ParseBytesRequest;
 import org.apache.tika.grpc.v2.ParseBytesResponse;
 import org.apache.tika.grpc.v2.ParseStatus;
@@ -58,6 +60,7 @@ import org.apache.tika.metadata.TikaCoreProperties;
 import org.apache.tika.mime.MediaType;
 import org.apache.tika.mime.MimeTypes;
 import org.apache.tika.parser.ParseContext;
+import org.apache.tika.pipes.core.EmbeddedResultListener;
 
 /**
  * Experimental v2 parse surface. Reuses the same pipes/fetcher runtime as the v1
@@ -166,6 +169,33 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
         };
     }
 
+
+    /**
+     * FetchAndParse that sends each embedded document as the forked worker finishes it, then
+     * the Document, at the pace the client reads: see {@link StreamingReply}.
+     */
+    @Override
+    public void fetchAndParseStream(FetchAndParseStreamRequest request,
+                                    StreamObserver<FetchAndParseStreamResponse> responseObserver) {
+        Cancellation cancellation = cancellation(responseObserver);
+        String requestedKey = request.getFetchKey();
+        StreamingReply<FetchAndParseStreamResponse> stream = new StreamingReply<>(
+                responseObserver, cancellation, v1.streamStallTimeoutMillis(),
+                embedded -> FetchAndParseStreamResponse.newBuilder()
+                        .setFetchKey(requestedKey)
+                        .setEmbedded(embedded)
+                        .build());
+        FetchRequest fetch = new FetchRequest(request.getFetcherId(), request.getFetchKey(),
+                request.getAdditionalFetchConfigJson(), request.getParseContextJson());
+        if (reply(fetch, stream, cancellation, (fetchKey, document) ->
+                FetchAndParseStreamResponse
+                        .newBuilder()
+                        .setFetchKey(fetchKey)
+                        .setDocument(document)
+                        .build(), stream)) {
+            stream.onCompleted();
+        }
+    }
 
     @Override
     public void parseBytes(ParseBytesRequest request,
@@ -383,6 +413,19 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
     private <R> boolean reply(FetchRequest request, StreamObserver<R> responseObserver,
                               Cancellation cancellation,
                               BiFunction<String, Document, R> response) {
+        return reply(request, responseObserver, cancellation, response, null);
+    }
+
+    /**
+     * {@link #reply(FetchRequest, StreamObserver, Cancellation, BiFunction)} that, when
+     * {@code stream} is set, sends each embedded document through it as the forked worker
+     * finishes it, and the Document after them without its embedded list.
+     * {@code responseObserver} is then {@code stream} itself.
+     */
+    private <R> boolean reply(FetchRequest request, StreamObserver<R> responseObserver,
+                              Cancellation cancellation,
+                              BiFunction<String, Document, R> response,
+                              StreamingReply<?> stream) {
         if (v1.denyPerRequestConfig(request.additionalFetchConfigJson(),
                 request.parseContextJson(), responseObserver)) {
             return false;
@@ -404,6 +447,9 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
                 responseObserver);
         if (parseContext == null) {
             return false;
+        }
+        if (stream != null) {
+            parseContext.set(EmbeddedResultListener.class, stream);
         }
         if (!cancellation.begin()) {
             return false;
@@ -436,6 +482,14 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
                             request.fetchKey(), request.fetcherId()))));
             return false;
         }
+        List<Metadata> embedded = outcome.embedded();
+        if (stream != null) {
+            stream.sendRemaining(embedded);
+            embedded = List.of();
+            if (stream.isClosed() || cancellation.isCancelled()) {
+                return false;
+            }
+        }
         responseObserver.onNext(response.apply(outcome.fetchKey(), withEmbedded(
                 DocumentBuilder.build(
                         outcome.primary(),
@@ -443,7 +497,7 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
                         outcome.status(),
                         outcome.diagnostic(),
                         outcome.fetchParseTimeMs()),
-                outcome.embedded())));
+                embedded)));
         return true;
     }
 

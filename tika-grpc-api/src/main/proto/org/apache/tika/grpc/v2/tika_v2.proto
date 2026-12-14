@@ -38,6 +38,13 @@ service TikaV2Service {
   // One response for each request on the stream.
   rpc FetchAndParseBiDirectionalStreaming(stream FetchAndParseBiDirectionalStreamingRequest)
       returns (stream FetchAndParseBiDirectionalStreamingResponse) {}
+  // FetchAndParse that sends each embedded document as soon as the parse finishes it,
+  // then the Document last, with embedded left empty. A WARC's records reach the client
+  // while the rest of the file is still being parsed. Errors are the same as
+  // FetchAndParse's; a call that fails after embedded documents were sent ends with the
+  // error and no Document.
+  rpc FetchAndParseStream(FetchAndParseStreamRequest)
+      returns (stream FetchAndParseStreamResponse) {}
 
   // Parses the bytes sent in the request, without a fetcher, and returns the same
   // Document as FetchAndParse.
@@ -45,8 +52,8 @@ service TikaV2Service {
 }
 
 // Each RPC has its own request and response message so it can change on its own. Today
-// the three requests carry the same fields under the same numbers, and so do the three
-// responses.
+// the four FetchAndParse requests carry the same fields under the same numbers, and so
+// do the first three responses.
 
 message FetchAndParseRequest {
   // ID of a fetcher previously saved through the v1 Tika service.
@@ -97,6 +104,28 @@ message FetchAndParseBiDirectionalStreamingRequest {
 message FetchAndParseBiDirectionalStreamingResponse {
   string fetch_key = 1;
   Document document = 2;
+}
+
+message FetchAndParseStreamRequest {
+  // ID of a fetcher previously saved through the v1 Tika service.
+  string fetcher_id = 1;
+  string fetch_key = 2;
+  string additional_fetch_config_json = 3;
+  // v2 returns the Document and never sends it to an emitter.
+  reserved 4;
+  reserved "emitter_id";
+  // Optional JSON object to configure the ParseContext for this request.
+  string parse_context_json = 5;
+}
+
+message FetchAndParseStreamResponse {
+  string fetch_key = 1;
+  oneof part {
+    // Last: the Document, with embedded left empty.
+    Document document = 2;
+    // First, each embedded document, in the order the parse finishes them.
+    EmbeddedDocument embedded = 3;
+  }
 }
 
 message ParseBytesRequest {

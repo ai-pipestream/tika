@@ -21,6 +21,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.List;
 import java.util.Locale;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -34,13 +35,17 @@ import org.apache.tika.config.ParseContextConfig;
 import org.apache.tika.config.TempLimits;
 import org.apache.tika.config.TimeoutLimits;
 import org.apache.tika.exception.TikaConfigException;
+import org.apache.tika.metadata.HttpHeaders;
 import org.apache.tika.metadata.Metadata;
+import org.apache.tika.metadata.Property;
+import org.apache.tika.metadata.TikaCoreProperties;
 import org.apache.tika.metadata.writelimiter.MetadataWriteLimiterFactory;
 import org.apache.tika.metadata.writelimiter.StandardMetadataLimiterFactory;
 import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.pages.PagesConfig;
 import org.apache.tika.pipes.api.ParseMode;
 import org.apache.tika.pipes.api.PipesResult;
+import org.apache.tika.pipes.core.emitter.EmitDataImpl;
 import org.apache.tika.pipes.core.extractor.UnpackConfig;
 import org.apache.tika.pipes.core.protocol.PipesMessage;
 import org.apache.tika.pipes.core.protocol.PipesMessageType;
@@ -316,6 +321,52 @@ public class ServerProtocolIO {
         }
         lastIntermediateNanos = System.nanoTime() - interStart;
         awaitAck();
+    }
+
+    /**
+     * Writes one embedded document as an EMBEDDED_RESULT frame, with the types of its values.
+     * No ACK: when the client reads slowly the write itself waits. A document over
+     * {@code maxIpcPayloadBytes} is sent as its path, ids and type, with an embedded
+     * exception that says why the rest is missing.
+     */
+    public void writeEmbedded(String id, Metadata embedded) throws IOException {
+        byte[] payload = embeddedPayload(id, embedded);
+        if (payload == null) {
+            Metadata stub = new Metadata();
+            for (Property kept : STUB_KEYS) {
+                String value = embedded.get(kept);
+                if (value != null) {
+                    // addTrusted: the ids are reserved keys that plain writes refuse
+                    stub.addTrusted(kept.getName(), value);
+                }
+            }
+            stub.set(TikaCoreProperties.EMBEDDED_EXCEPTION, "the embedded document's metadata"
+                    + " exceeds pipes.maxIpcPayloadBytes (" + maxIpcPayloadBytes + ")");
+            payload = embeddedPayload(id, stub);
+            if (payload == null) {
+                LOG.warn("Embedded result for {} exceeds maxIpcPayloadBytes {} even without "
+                        + "its metadata; skipping it", id, maxIpcPayloadBytes);
+                return;
+            }
+        }
+        PipesMessage.embeddedResult(payload).write(output);
+    }
+
+    private static final Property[] STUB_KEYS = {TikaCoreProperties.EMBEDDED_RESOURCE_PATH,
+            TikaCoreProperties.EMBEDDED_ID, TikaCoreProperties.EMBEDDED_ID_PATH,
+            TikaCoreProperties.RESOURCE_NAME_KEY, HttpHeaders.CONTENT_TYPE};
+
+    private byte[] embeddedPayload(String id, Metadata embedded) throws IOException {
+        BoundedOutputStream bos = new BoundedOutputStream(maxIpcPayloadBytes);
+        try {
+            JsonPipesIpc.toStream(new EmitDataImpl(id, List.of(embedded)), bos);
+        } catch (IOException e) {
+            if (bos.overflowed()) {
+                return null;
+            }
+            throw e;
+        }
+        return bos.toByteArray();
     }
 
     /**
