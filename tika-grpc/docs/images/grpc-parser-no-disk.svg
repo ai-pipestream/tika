@@ -1,0 +1,141 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 340" width="960" height="340" role="img" aria-labelledby="t d">
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.  See the NOTICE file distributed with
+  this work for additional information regarding copyright ownership.
+  The ASF licenses this file to You under the Apache License, Version 2.0
+  (the "License"); you may not use this file except in compliance with
+  the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+  <title id="t">Spooling to a temporary file and streaming without one</title>
+  <desc id="d">A spooled document is written to a temporary file in full and then read back by the parser. A streamed document goes from the socket to the parser through a window of four pieces held in memory, and no file is written.</desc>
+  <style>
+    svg {
+      --bg: #f6f8fa; --panel: #ffffff; --line: #d0d7de; --text: #1f2328; --muted: #59636e;
+      --in: #0969da; --in-soft: #ddf4ff; --out: #1a7f37; --out-soft: #dafbe1;
+      --yours: #8250df; --yours-soft: #fbefff; --warn: #9a6700; --warn-soft: #fff8c5;
+      --bad: #cf222e; --bad-soft: #ffebe9;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0d1117; --panel: #161b22; --line: #3d444d; --text: #f0f6fc; --muted: #9198a1;
+        --in: #4493f8; --in-soft: #10233e; --out: #3fb950; --out-soft: #12261e;
+        --yours: #ab7df8; --yours-soft: #231a3a; --warn: #d29922; --warn-soft: #2e2511;
+        --bad: #f85149; --bad-soft: #2d1314;
+      }
+    }
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      font-size: 13px; fill: var(--text);
+    }
+    .h { font-size: 15px; font-weight: 600; }
+    .s { font-size: 12px; fill: var(--muted); }
+    .m { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; }
+    .bg { fill: var(--bg); stroke: var(--line); }
+    .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+    .group { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .yours { fill: var(--yours-soft); stroke: var(--yours); stroke-width: 1.5; }
+    .yours-text { fill: var(--yours); }
+    .in { fill: var(--in); }
+    .out { fill: var(--out); }
+    .lane { fill: none; stroke-width: 2; stroke-linecap: round; }
+    .lane.in { stroke: var(--in); }
+    .lane.out { stroke: var(--out); }
+    .flow { stroke-dasharray: 2 9; animation: dash 0.9s linear infinite; }
+    @keyframes dash { to { stroke-dashoffset: -11; } }
+    .pk { opacity: 0; animation: go var(--t, 2.4s) linear infinite; }
+    @keyframes go {
+      0% { transform: translateX(0); opacity: 0; }
+      12%, 88% { opacity: 1; }
+      100% { transform: translateX(var(--dx)); opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; }
+    }
+
+    .disk { fill: var(--bad-soft); stroke: var(--bad); stroke-width: 1.5; }
+    .tray, .mem-bg { fill: var(--bg); stroke: var(--line); }
+    .filebar { fill: var(--bad); transform-box: fill-box; transform-origin: left center; animation: file 10s linear infinite; }
+    .a1 { opacity: 0; animation: a1 10s linear infinite; }
+    .a2 { opacity: 0; animation: a2 10s linear infinite; }
+    .win { animation: win 1.2s ease-in-out infinite; }
+    @keyframes file {
+      0% { transform: scaleX(0); opacity: 1; }
+      42%, 90% { transform: scaleX(1); opacity: 1; }
+      94%, 100% { transform: scaleX(1); opacity: 0; }
+    }
+    @keyframes a1 {
+      0% { transform: translateX(0); opacity: 0; }
+      2% { opacity: 1; }
+      14% { transform: translateX(128px); opacity: 1; }
+      16%, 100% { transform: translateX(128px); opacity: 0; }
+    }
+    @keyframes a2 {
+      0%, 46% { transform: translateX(0); opacity: 0; }
+      48% { opacity: 1; }
+      60% { transform: translateX(128px); opacity: 1; }
+      62%, 100% { transform: translateX(128px); opacity: 0; }
+    }
+    @keyframes win { 0%, 100% { opacity: 0.35; } 50% { opacity: 1; } }
+  </style>
+  <rect class="bg" x="0.5" y="0.5" width="959" height="339" rx="12"/>
+  <rect class="box" x="20" y="20" width="920" height="140" rx="10"/>
+  <text x="40" y="54" class="h">Spooled first</text>
+  <text x="40" y="74" class="s">Tika's http-fetcher,</text>
+  <text x="40" y="90" class="s">ParseBytes above</text>
+  <text x="40" y="106" class="s">pipes.maxInlineBytes</text>
+  <rect class="box" x="250" y="48" width="100" height="52" rx="10"/>
+  <text x="300" y="79" text-anchor="middle">socket</text>
+  <rect class="box" x="790" y="48" width="130" height="52" rx="10"/>
+  <text x="855" y="79" text-anchor="middle">parser</text>
+  <rect class="disk" x="500" y="42" width="140" height="64" rx="6"/>
+  <text x="570" y="66" text-anchor="middle">temporary file</text>
+  <rect class="mem-bg" x="516" y="80" width="108" height="10" rx="3"/>
+  <rect class="filebar" x="516" y="80" width="108" height="10" rx="3"/>
+  <path class="lane in" d="M350 74 H493"/>
+  <path class="in" d="M500 74 l-9 -5 v10 z"/>
+  <path class="lane in" d="M640 74 H783"/>
+  <path class="in" d="M790 74 l-9 -5 v10 z"/>
+  <rect class="in a1" x="352" y="70" width="12" height="8" rx="2" style="animation-delay: -10s"/>
+  <rect class="in a2" x="642" y="70" width="12" height="8" rx="2" style="animation-delay: -10s"/>
+  <rect class="in a1" x="352" y="70" width="12" height="8" rx="2" style="animation-delay: -9.1s"/>
+  <rect class="in a2" x="642" y="70" width="12" height="8" rx="2" style="animation-delay: -9.1s"/>
+  <rect class="in a1" x="352" y="70" width="12" height="8" rx="2" style="animation-delay: -8.2s"/>
+  <rect class="in a2" x="642" y="70" width="12" height="8" rx="2" style="animation-delay: -8.2s"/>
+  <rect class="in a1" x="352" y="70" width="12" height="8" rx="2" style="animation-delay: -7.3s"/>
+  <rect class="in a2" x="642" y="70" width="12" height="8" rx="2" style="animation-delay: -7.3s"/>
+  <text x="250" y="138">The whole document is on disk until the parse ends. If the JVM is killed in between, the file stays.</text>
+  <rect class="box" x="20" y="180" width="920" height="140" rx="10"/>
+  <text x="40" y="214" class="h">Streamed</text>
+  <text x="40" y="234" class="s">ParseBytesStream,</text>
+  <text x="40" y="250" class="s">http-stream-fetcher</text>
+  <rect class="box" x="250" y="208" width="100" height="52" rx="10"/>
+  <text x="300" y="239" text-anchor="middle">socket</text>
+  <rect class="box" x="790" y="208" width="130" height="52" rx="10"/>
+  <text x="855" y="239" text-anchor="middle">parser</text>
+  <rect class="tray" x="525" y="220" width="90" height="28" rx="5"/>
+  <rect class="in win" x="533" y="225" width="15" height="18" rx="1.5" style="animation-delay: 0s"/>
+  <rect class="in win" x="552" y="225" width="15" height="18" rx="1.5" style="animation-delay: -0.3s"/>
+  <rect class="in win" x="571" y="225" width="15" height="18" rx="1.5" style="animation-delay: -0.6s"/>
+  <rect class="in win" x="590" y="225" width="15" height="18" rx="1.5" style="animation-delay: -0.9s"/>
+  <path class="lane in flow" d="M350 234 H518"/>
+  <path class="in" d="M525 234 l-9 -5 v10 z"/>
+  <path class="lane in flow" d="M615 234 H783"/>
+  <path class="in" d="M790 234 l-9 -5 v10 z"/>
+  <rect class="pk in" x="350" y="230" width="12" height="8" rx="2" style="--dx: 153px; --t: 2.4s; animation-delay: -0s"/>
+  <rect class="pk in" x="350" y="230" width="12" height="8" rx="2" style="--dx: 153px; --t: 2.4s; animation-delay: -0.8s"/>
+  <rect class="pk in" x="350" y="230" width="12" height="8" rx="2" style="--dx: 153px; --t: 2.4s; animation-delay: -1.6s"/>
+  <rect class="pk in" x="615" y="230" width="12" height="8" rx="2" style="--dx: 153px; --t: 2.4s; animation-delay: -0s"/>
+  <rect class="pk in" x="615" y="230" width="12" height="8" rx="2" style="--dx: 153px; --t: 2.4s; animation-delay: -0.8s"/>
+  <rect class="pk in" x="615" y="230" width="12" height="8" rx="2" style="--dx: 153px; --t: 2.4s; animation-delay: -1.6s"/>
+  <text x="570" y="266" class="s" text-anchor="middle">4 pieces in memory</text>
+  <text x="250" y="298">Only the pieces in flight exist. If the JVM is killed, there is nothing left to clean up.</text>
+</svg>

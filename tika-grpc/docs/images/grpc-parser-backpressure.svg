@@ -1,0 +1,169 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 292" width="960" height="292" role="img" aria-labelledby="t d">
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.  See the NOTICE file distributed with
+  this work for additional information regarding copyright ownership.
+  The ASF licenses this file to You under the Apache License, Version 2.0
+  (the "License"); you may not use this file except in compliance with
+  the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+  <title id="t">Backpressure from the client back to the upload</title>
+  <desc id="d">Every hop between the client, tika-grpc, the worker and the service holds a small, fixed number of pieces. When the client stops reading, the buffers fill one after another back to the upload, and each hop waits. When the client reads again, they drain.</desc>
+  <style>
+    svg {
+      --bg: #f6f8fa; --panel: #ffffff; --line: #d0d7de; --text: #1f2328; --muted: #59636e;
+      --in: #0969da; --in-soft: #ddf4ff; --out: #1a7f37; --out-soft: #dafbe1;
+      --yours: #8250df; --yours-soft: #fbefff; --warn: #9a6700; --warn-soft: #fff8c5;
+      --bad: #cf222e; --bad-soft: #ffebe9;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0d1117; --panel: #161b22; --line: #3d444d; --text: #f0f6fc; --muted: #9198a1;
+        --in: #4493f8; --in-soft: #10233e; --out: #3fb950; --out-soft: #12261e;
+        --yours: #ab7df8; --yours-soft: #231a3a; --warn: #d29922; --warn-soft: #2e2511;
+        --bad: #f85149; --bad-soft: #2d1314;
+      }
+    }
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      font-size: 13px; fill: var(--text);
+    }
+    .h { font-size: 15px; font-weight: 600; }
+    .s { font-size: 12px; fill: var(--muted); }
+    .m { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; }
+    .bg { fill: var(--bg); stroke: var(--line); }
+    .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+    .group { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .yours { fill: var(--yours-soft); stroke: var(--yours); stroke-width: 1.5; }
+    .yours-text { fill: var(--yours); }
+    .in { fill: var(--in); }
+    .out { fill: var(--out); }
+    .lane { fill: none; stroke-width: 2; stroke-linecap: round; }
+    .lane.in { stroke: var(--in); }
+    .lane.out { stroke: var(--out); }
+    .flow { stroke-dasharray: 2 9; animation: dash 0.9s linear infinite; }
+    @keyframes dash { to { stroke-dashoffset: -11; } }
+    .pk { opacity: 0; animation: go var(--t, 2.4s) linear infinite; }
+    @keyframes go {
+      0% { transform: translateX(0); opacity: 0; }
+      12%, 88% { opacity: 1; }
+      100% { transform: translateX(var(--dx)); opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; }
+    }
+
+    .tray { fill: var(--bg); stroke: var(--line); }
+    .slot { opacity: 0.15; animation: slot 14s linear infinite; }
+    .still { fill: none; stroke: var(--line); stroke-width: 2; stroke-linecap: round; }
+    .still-head { fill: var(--line); }
+    .live { animation: live 14s linear infinite; }
+    .wait { fill: var(--warn); font-size: 12px; font-weight: 600; opacity: 0; animation: wait 14s linear infinite; }
+    .cap { font-size: 14px; opacity: 0; }
+    .cap-a { opacity: 1; animation: cap-a 14s linear infinite; }
+    .cap-b { fill: var(--warn); animation: cap-b 14s linear infinite; }
+    .cap-c { animation: cap-c 14s linear infinite; }
+    @keyframes slot { 0%, 14% { opacity: 0.15; } 15%, 58% { opacity: 1; } 59%, 100% { opacity: 0.15; } }
+    @keyframes live { 0%, 14% { opacity: 1; } 15%, 58% { opacity: 0; } 59%, 100% { opacity: 1; } }
+    @keyframes wait { 0%, 14% { opacity: 0; } 15%, 58% { opacity: 1; } 59%, 100% { opacity: 0; } }
+    @keyframes cap-a { 0%, 12% { opacity: 1; } 14%, 92% { opacity: 0; } 94%, 100% { opacity: 1; } }
+    @keyframes cap-b { 0%, 13% { opacity: 0; } 15%, 56% { opacity: 1; } 58%, 100% { opacity: 0; } }
+    @keyframes cap-c { 0%, 57% { opacity: 0; } 59%, 91% { opacity: 1; } 93%, 100% { opacity: 0; } }
+  </style>
+  <rect class="bg" x="0.5" y="0.5" width="959" height="291" rx="12"/>
+  <rect class="box" x="20" y="42" width="100" height="180" rx="10"/>
+  <text x="70" y="70" class="h" text-anchor="middle">client</text>
+  <rect class="box" x="250" y="42" width="120" height="180" rx="10"/>
+  <text x="310" y="70" class="h" text-anchor="middle">tika-grpc</text>
+  <rect class="box" x="510" y="42" width="170" height="180" rx="10"/>
+  <text x="595" y="70" class="h" text-anchor="middle">worker</text>
+  <text x="595" y="89" class="s" text-anchor="middle">Tika + your jar</text>
+  <rect class="yours" x="820" y="42" width="120" height="180" rx="10"/>
+  <text x="880" y="70" class="h yours-text" text-anchor="middle">your service</text>
+  <path class="still" d="M250 170 H127"/>
+  <path class="still-head" d="M120 170 l9 -5 v10 z"/>
+  <g class="live" style="animation-delay: -14.00s"><path class="lane out flow" d="M250 170 H127"/><path class="out" d="M120 170 l9 -5 v10 z"/></g>
+  <text class="wait" x="70" y="175" text-anchor="middle" style="animation-delay: -14.00s">not reading</text>
+  <text x="185" y="200" class="s" text-anchor="middle">sent when the</text>
+  <text x="185" y="215" class="s" text-anchor="middle">client has room</text>
+  <rect class="tray" x="381" y="157" width="118" height="26" rx="5"/>
+  <rect class="slot out" x="385" y="161" width="5" height="18" rx="1.5" style="animation-delay: -13.86s"/>
+  <rect class="slot out" x="392" y="161" width="5" height="18" rx="1.5" style="animation-delay: -13.72s"/>
+  <rect class="slot out" x="399" y="161" width="5" height="18" rx="1.5" style="animation-delay: -13.58s"/>
+  <rect class="slot out" x="406" y="161" width="5" height="18" rx="1.5" style="animation-delay: -13.44s"/>
+  <rect class="slot out" x="413" y="161" width="5" height="18" rx="1.5" style="animation-delay: -13.30s"/>
+  <rect class="slot out" x="420" y="161" width="5" height="18" rx="1.5" style="animation-delay: -13.16s"/>
+  <rect class="slot out" x="427" y="161" width="5" height="18" rx="1.5" style="animation-delay: -13.02s"/>
+  <rect class="slot out" x="434" y="161" width="5" height="18" rx="1.5" style="animation-delay: -12.88s"/>
+  <rect class="slot out" x="441" y="161" width="5" height="18" rx="1.5" style="animation-delay: -12.74s"/>
+  <rect class="slot out" x="448" y="161" width="5" height="18" rx="1.5" style="animation-delay: -12.60s"/>
+  <rect class="slot out" x="455" y="161" width="5" height="18" rx="1.5" style="animation-delay: -12.46s"/>
+  <rect class="slot out" x="462" y="161" width="5" height="18" rx="1.5" style="animation-delay: -12.32s"/>
+  <rect class="slot out" x="469" y="161" width="5" height="18" rx="1.5" style="animation-delay: -12.18s"/>
+  <rect class="slot out" x="476" y="161" width="5" height="18" rx="1.5" style="animation-delay: -12.04s"/>
+  <rect class="slot out" x="483" y="161" width="5" height="18" rx="1.5" style="animation-delay: -11.90s"/>
+  <rect class="slot out" x="490" y="161" width="5" height="18" rx="1.5" style="animation-delay: -11.76s"/>
+  <path class="still" d="M510 170 H509"/>
+  <path class="still-head" d="M502 170 l9 -5 v10 z"/>
+  <g class="live" style="animation-delay: -11.62s"><path class="lane out flow" d="M510 170 H509"/><path class="out" d="M502 170 l9 -5 v10 z"/></g>
+  <path class="still" d="M378 170 H377"/>
+  <path class="still-head" d="M370 170 l9 -5 v10 z"/>
+  <g class="live" style="animation-delay: -11.62s"><path class="lane out flow" d="M378 170 H377"/><path class="out" d="M370 170 l9 -5 v10 z"/></g>
+  <text x="440" y="200" class="s" text-anchor="middle">16 finished</text>
+  <text x="440" y="215" class="s" text-anchor="middle">documents</text>
+  <rect class="tray" x="739" y="157" width="22" height="26" rx="5"/>
+  <rect class="slot out" x="743" y="161" width="14" height="18" rx="1.5" style="animation-delay: -11.48s"/>
+  <path class="still" d="M820 170 H772"/>
+  <path class="still-head" d="M765 170 l9 -5 v10 z"/>
+  <g class="live" style="animation-delay: -11.34s"><path class="lane out flow" d="M820 170 H772"/><path class="out" d="M765 170 l9 -5 v10 z"/></g>
+  <path class="still" d="M735 170 H687"/>
+  <path class="still-head" d="M680 170 l9 -5 v10 z"/>
+  <g class="live" style="animation-delay: -11.34s"><path class="lane out flow" d="M735 170 H687"/><path class="out" d="M680 170 l9 -5 v10 z"/></g>
+  <text x="750" y="200" class="s" text-anchor="middle">one reply,</text>
+  <text x="750" y="215" class="s" text-anchor="middle">until map returns</text>
+  <text class="wait" x="880" y="175" text-anchor="middle" style="animation-delay: -11.34s">waits to send</text>
+  <path class="still" d="M680 108 H813"/>
+  <path class="still-head" d="M820 108 l-9 -5 v10 z"/>
+  <g class="live" style="animation-delay: -11.20s"><path class="lane in flow" d="M680 108 H813"/><path class="in" d="M820 108 l-9 -5 v10 z"/></g>
+  <text x="750" y="78" class="s" text-anchor="middle">chunks, when the</text>
+  <text x="750" y="93" class="s" text-anchor="middle">connection has room</text>
+  <text class="wait" x="595" y="113" text-anchor="middle" style="animation-delay: -11.20s">send waits</text>
+  <rect class="tray" x="402" y="95" width="76" height="26" rx="5"/>
+  <rect class="slot in" x="460" y="99" width="14" height="18" rx="1.5" style="animation-delay: -11.06s"/>
+  <rect class="slot in" x="442" y="99" width="14" height="18" rx="1.5" style="animation-delay: -10.92s"/>
+  <rect class="slot in" x="424" y="99" width="14" height="18" rx="1.5" style="animation-delay: -10.78s"/>
+  <rect class="slot in" x="406" y="99" width="14" height="18" rx="1.5" style="animation-delay: -10.64s"/>
+  <path class="still" d="M370 108 H391"/>
+  <path class="still-head" d="M398 108 l-9 -5 v10 z"/>
+  <g class="live" style="animation-delay: -10.50s"><path class="lane in flow" d="M370 108 H391"/><path class="in" d="M398 108 l-9 -5 v10 z"/></g>
+  <path class="still" d="M482 108 H503"/>
+  <path class="still-head" d="M510 108 l-9 -5 v10 z"/>
+  <g class="live" style="animation-delay: -10.50s"><path class="lane in flow" d="M482 108 H503"/><path class="in" d="M510 108 l-9 -5 v10 z"/></g>
+  <text x="440" y="78" class="s" text-anchor="middle">4 pieces of 256 KiB</text>
+  <text x="440" y="93" class="s" text-anchor="middle">when the worker asks</text>
+  <rect class="tray" x="147" y="95" width="76" height="26" rx="5"/>
+  <rect class="slot in" x="205" y="99" width="14" height="18" rx="1.5" style="animation-delay: -10.36s"/>
+  <rect class="slot in" x="187" y="99" width="14" height="18" rx="1.5" style="animation-delay: -10.22s"/>
+  <rect class="slot in" x="169" y="99" width="14" height="18" rx="1.5" style="animation-delay: -10.08s"/>
+  <rect class="slot in" x="151" y="99" width="14" height="18" rx="1.5" style="animation-delay: -9.94s"/>
+  <path class="still" d="M120 108 H136"/>
+  <path class="still-head" d="M143 108 l-9 -5 v10 z"/>
+  <g class="live" style="animation-delay: -9.80s"><path class="lane in flow" d="M120 108 H136"/><path class="in" d="M143 108 l-9 -5 v10 z"/></g>
+  <path class="still" d="M227 108 H243"/>
+  <path class="still-head" d="M250 108 l-9 -5 v10 z"/>
+  <g class="live" style="animation-delay: -9.80s"><path class="lane in flow" d="M227 108 H243"/><path class="in" d="M250 108 l-9 -5 v10 z"/></g>
+  <text x="185" y="78" class="s" text-anchor="middle">4 chunks of</text>
+  <text x="185" y="93" class="s" text-anchor="middle">the upload</text>
+  <text class="wait" x="70" y="113" text-anchor="middle" style="animation-delay: -9.80s">upload waits</text>
+  <text x="480" y="266" class="cap cap-a" text-anchor="middle">Everything flows.</text>
+  <text x="480" y="266" class="cap cap-b" text-anchor="middle">The client stops reading. Each small buffer fills, and the hop before it waits.</text>
+  <text x="480" y="266" class="cap cap-c" text-anchor="middle">The client reads again, and the chain drains in the same order.</text>
+</svg>
