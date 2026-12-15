@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 392" width="960" height="392" role="img" aria-labelledby="t d">
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.  See the NOTICE file distributed with
+  this work for additional information regarding copyright ownership.
+  The ASF licenses this file to You under the Apache License, Version 2.0
+  (the "License"); you may not use this file except in compliance with
+  the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+  <title id="t">A gRPC service as a Tika parser</title>
+  <desc id="d">A client sends a document to tika-grpc. The forked worker JVM routes it to a plugin jar, which streams it to an external gRPC service and maps each reply back into Tika. Embedded documents travel back to the client as typed documents.</desc>
+  <style>
+    svg {
+      --bg: #f6f8fa; --panel: #ffffff; --line: #d0d7de; --text: #1f2328; --muted: #59636e;
+      --in: #0969da; --in-soft: #ddf4ff; --out: #1a7f37; --out-soft: #dafbe1;
+      --yours: #8250df; --yours-soft: #fbefff; --warn: #9a6700; --warn-soft: #fff8c5;
+      --bad: #cf222e; --bad-soft: #ffebe9;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0d1117; --panel: #161b22; --line: #3d444d; --text: #f0f6fc; --muted: #9198a1;
+        --in: #4493f8; --in-soft: #10233e; --out: #3fb950; --out-soft: #12261e;
+        --yours: #ab7df8; --yours-soft: #231a3a; --warn: #d29922; --warn-soft: #2e2511;
+        --bad: #f85149; --bad-soft: #2d1314;
+      }
+    }
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      font-size: 13px; fill: var(--text);
+    }
+    .h { font-size: 15px; font-weight: 600; }
+    .s { font-size: 12px; fill: var(--muted); }
+    .m { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; }
+    .bg { fill: var(--bg); stroke: var(--line); }
+    .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+    .group { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .yours { fill: var(--yours-soft); stroke: var(--yours); stroke-width: 1.5; }
+    .yours-text { fill: var(--yours); }
+    .in { fill: var(--in); }
+    .out { fill: var(--out); }
+    .lane { fill: none; stroke-width: 2; stroke-linecap: round; }
+    .lane.in { stroke: var(--in); }
+    .lane.out { stroke: var(--out); }
+    .flow { stroke-dasharray: 2 9; animation: dash 0.9s linear infinite; }
+    @keyframes dash { to { stroke-dashoffset: -11; } }
+    .pk { opacity: 0; animation: go var(--t, 2.4s) linear infinite; }
+    @keyframes go {
+      0% { transform: translateX(0); opacity: 0; }
+      12%, 88% { opacity: 1; }
+      100% { transform: translateX(var(--dx)); opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; }
+    }
+
+    .brace { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+    .brace.yours-stroke { stroke: var(--yours); }
+  </style>
+  <rect class="bg" x="0.5" y="0.5" width="959" height="391" rx="12"/>
+  <rect class="box" x="20" y="84" width="110" height="180" rx="10"/>
+  <text x="75" y="112" class="h" text-anchor="middle">client</text>
+  <text x="75" y="131" class="s" text-anchor="middle">any language</text>
+  <text x="75" y="230" class="s" text-anchor="middle">reads typed</text>
+  <text x="75" y="246" class="s" text-anchor="middle">documents</text>
+  <rect class="box" x="206" y="84" width="150" height="180" rx="10"/>
+  <text x="281" y="112" class="h" text-anchor="middle">tika-grpc</text>
+  <text x="281" y="131" class="s" text-anchor="middle">TikaV2Service</text>
+  <text x="281" y="230" class="s" text-anchor="middle">builds the typed</text>
+  <text x="281" y="246" class="s" text-anchor="middle">Document</text>
+  <rect class="group" x="424" y="44" width="316" height="236" rx="12"/>
+  <text x="582" y="68" class="s" text-anchor="middle">forked worker JVM</text>
+  <rect class="box" x="438" y="84" width="138" height="180" rx="10"/>
+  <text x="507" y="112" class="h" text-anchor="middle">Tika</text>
+  <text x="507" y="131" class="s" text-anchor="middle">detects, routes</text>
+  <text x="507" y="230" class="s" text-anchor="middle">parses each</text>
+  <text x="507" y="246" class="s" text-anchor="middle">embedded document</text>
+  <rect class="yours" x="606" y="84" width="120" height="180" rx="10"/>
+  <text x="666" y="112" class="h yours-text" text-anchor="middle">your jar</text>
+  <text x="666" y="131" class="s" text-anchor="middle">stubs + one class</text>
+  <text x="666" y="230" class="m" text-anchor="middle">send()</text>
+  <text x="666" y="246" class="m" text-anchor="middle">map()</text>
+  <rect class="yours" x="816" y="84" width="124" height="180" rx="10"/>
+  <text x="878" y="112" class="h yours-text" text-anchor="middle">your service</text>
+  <text x="878" y="131" class="s" text-anchor="middle">any language</text>
+  <text x="878" y="230" class="s" text-anchor="middle">its own</text>
+  <text x="878" y="246" class="m" text-anchor="middle">.proto</text>
+  <path class="lane in flow" d="M130 160 H199"/>
+  <path class="in" d="M206 160 l-9 -5 v10 z"/>
+  <path class="lane out flow" d="M206 206 H137"/>
+  <path class="out" d="M130 206 l9 -5 v10 z"/>
+  <rect class="pk in" x="130" y="156" width="12" height="8" rx="2" style="--dx: 54px; --t: 2.4s; animation-delay: -0s"/>
+  <rect class="pk in" x="130" y="156" width="12" height="8" rx="2" style="--dx: 54px; --t: 2.4s; animation-delay: -1.2s"/>
+  <rect class="pk out" x="194" y="202" width="12" height="8" rx="2" style="--dx: -54px; --t: 2.4s; animation-delay: -0s"/>
+  <rect class="pk out" x="194" y="202" width="12" height="8" rx="2" style="--dx: -54px; --t: 2.4s; animation-delay: -1.2s"/>
+  <path class="lane in flow" d="M356 160 H431"/>
+  <path class="in" d="M438 160 l-9 -5 v10 z"/>
+  <path class="lane out flow" d="M438 206 H363"/>
+  <path class="out" d="M356 206 l9 -5 v10 z"/>
+  <rect class="pk in" x="356" y="156" width="12" height="8" rx="2" style="--dx: 60px; --t: 2.4s; animation-delay: -0s"/>
+  <rect class="pk in" x="356" y="156" width="12" height="8" rx="2" style="--dx: 60px; --t: 2.4s; animation-delay: -1.2s"/>
+  <rect class="pk out" x="426" y="202" width="12" height="8" rx="2" style="--dx: -60px; --t: 2.4s; animation-delay: -0s"/>
+  <rect class="pk out" x="426" y="202" width="12" height="8" rx="2" style="--dx: -60px; --t: 2.4s; animation-delay: -1.2s"/>
+  <path class="lane in flow" d="M576 160 H599"/>
+  <path class="in" d="M606 160 l-9 -5 v10 z"/>
+  <path class="lane out flow" d="M606 206 H583"/>
+  <path class="out" d="M576 206 l9 -5 v10 z"/>
+  <path class="lane in flow" d="M726 160 H809"/>
+  <path class="in" d="M816 160 l-9 -5 v10 z"/>
+  <path class="lane out flow" d="M816 206 H733"/>
+  <path class="out" d="M726 206 l9 -5 v10 z"/>
+  <rect class="pk in" x="726" y="156" width="12" height="8" rx="2" style="--dx: 68px; --t: 2.4s; animation-delay: -0s"/>
+  <rect class="pk in" x="726" y="156" width="12" height="8" rx="2" style="--dx: 68px; --t: 2.4s; animation-delay: -1.2s"/>
+  <rect class="pk out" x="804" y="202" width="12" height="8" rx="2" style="--dx: -68px; --t: 2.4s; animation-delay: -0s"/>
+  <rect class="pk out" x="804" y="202" width="12" height="8" rx="2" style="--dx: -68px; --t: 2.4s; animation-delay: -1.2s"/>
+  <text x="168" y="148" class="s" text-anchor="middle">bytes</text>
+  <text x="168" y="228" class="s" text-anchor="middle">documents</text>
+  <text x="390" y="148" class="s" text-anchor="middle">pipes</text>
+  <text x="771" y="148" class="m" text-anchor="middle">ReqT</text>
+  <text x="771" y="228" class="m" text-anchor="middle">RespT</text>
+  <path class="brace" d="M20 300 v8 h556 v-8"/>
+  <text x="298" y="332" text-anchor="middle">Tika: a Message goes out, a Message comes back</text>
+  <path class="brace yours-stroke" d="M606 300 v8 h334 v-8"/>
+  <text x="773" y="332" class="yours-text" text-anchor="middle">Yours: only these know the .proto</text>
+  <rect class="in" x="20" y="362" width="12" height="8" rx="2"/>
+  <text x="40" y="370" class="s">the document's bytes</text>
+  <rect class="out" x="190" y="362" width="12" height="8" rx="2"/>
+  <text x="210" y="370" class="s">metadata, text and embedded documents</text>
+</svg>
