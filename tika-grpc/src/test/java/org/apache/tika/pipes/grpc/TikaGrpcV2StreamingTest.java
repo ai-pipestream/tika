@@ -445,6 +445,36 @@ public class TikaGrpcV2StreamingTest {
         // idle() checks the spool is empty again
     }
 
+    @Test
+    void parseBytesStreamDropsAClientThatSendsOnlyItsHeader() throws Exception {
+        TikaV2ServiceGrpc.TikaV2ServiceStub stub = TikaV2ServiceGrpc.newStub(channel);
+        // every place, each taken by a header with no chunk after it
+        List<Reader<ParseBytesStreamRequest, ParseBytesStreamResponse>> silent =
+                new ArrayList<>();
+        List<StreamObserver<ParseBytesStreamRequest>> open = new ArrayList<>();
+        for (int i = 0; i < impl.parseBytesMaxConcurrent; i++) {
+            Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> reader =
+                    new Reader<>(Integer.MAX_VALUE, 0);
+            StreamObserver<ParseBytesStreamRequest> requests = stub.parseBytesStream(reader);
+            requests.onNext(header("silent-" + i));
+            silent.add(reader);
+            open.add(requests);
+        }
+
+        for (Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> reader : silent) {
+            assertFailed(reader, Status.Code.RESOURCE_EXHAUSTED, "the client sent nothing for "
+                    + STALL_MILLIS + " ms; 0 bytes had arrived");
+        }
+        // their places are free again: the next upload is taken and parsed
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> next =
+                upload(ByteString.copyFrom(Files.readAllBytes(warc)), 65536, "next");
+        next.await();
+        assertEquals(RECORDS + 1, next.received.size());
+        for (StreamObserver<ParseBytesStreamRequest> requests : open) {
+            requests.onCompleted();
+        }
+    }
+
     private static FetchAndParseStreamRequest fetch() {
         return FetchAndParseStreamRequest.newBuilder()
                 .setFetcherId(FETCHER)

@@ -246,9 +246,12 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
      * worker reads the chunks as it goes, through an {@link UploadPipe} that holds a few at a
      * time. Nothing is written to disk and the upload is never held whole. Each embedded
      * document is sent as the worker finishes it, then the Document. The header takes one of
-     * the {@code parseBytesMaxConcurrent} places, held until the reply is sent.
+     * the {@code parseBytesMaxConcurrent} places, held until the reply is sent, and starts
+     * the thread that will parse. That thread waits for the first chunk as long as a read
+     * waits for the next one, so a client that sends its header and then nothing loses its
+     * place after {@code streamStallTimeoutMillis}.
      * <p>
-     * Once the parse has started, its thread owns the reply: a problem on the call's side (the
+     * From the header on, that thread owns the reply: a problem on the call's side (the
      * content limit, a bad message, the client going away) stops the upload, and the parse
      * thread closes the call with it.
      */
@@ -313,6 +316,14 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
                 }
                 upload = new UploadPipe(call == null ? () -> { } : () -> call.request(1),
                         v1.streamStallTimeoutMillis());
+                parsing = true;
+                try {
+                    v1.uploadParses.execute(this::parse);
+                } catch (RejectedExecutionException e) {
+                    parsing = false;
+                    fail(Status.UNAVAILABLE.withDescription("the server is shutting down"));
+                    return;
+                }
                 if (call != null) {
                     call.request(UploadPipe.CAPACITY);
                 }
@@ -331,15 +342,6 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
                     return;
                 }
                 upload.add(chunk);
-                if (!parsing && upload.size() > 0) {
-                    parsing = true;
-                    try {
-                        v1.uploadParses.execute(this::parse);
-                    } catch (RejectedExecutionException e) {
-                        parsing = false;
-                        fail(Status.UNAVAILABLE.withDescription("the server is shutting down"));
-                    }
-                }
             }
 
             @Override
@@ -360,11 +362,6 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
                     responseObserver.onError(Status.INVALID_ARGUMENT
                             .withDescription("the first message must be the header")
                             .asRuntimeException());
-                } else if (!parsing) {
-                    release();
-                    responseObserver.onError(Status.INVALID_ARGUMENT
-                            .withDescription("content is required")
-                            .asRuntimeException());
                 } else {
                     upload.complete();
                 }
@@ -381,6 +378,13 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
                                     .setEmbedded(embedded)
                                     .build());
                     TikaGrpcServerImpl.ParseBytesOutcome outcome = runParseBytes(() -> {
+                        // no worker is taken before the first chunk is in
+                        if (!upload.awaitContent()) {
+                            Status failure = upload.failure();
+                            throw new UploadFailedException(failure != null ? failure
+                                    : Status.INVALID_ARGUMENT
+                                            .withDescription("content is required"));
+                        }
                         TikaGrpcServerImpl.ParseBytesOutcome parsed = v1.parseStreamed(upload,
                                 header.getResourceName(), parseContext,
                                 cancellation::dispatching, reply);
