@@ -151,22 +151,37 @@ final class UploadPipe extends InputStream {
             if (ended) {
                 return -1;
             }
-            ByteString next;
-            try {
-                next = queue.poll(stallMillis, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new InterruptedIOException("interrupted waiting for the upload");
-            }
-            if (next == null) {
-                fail(Status.RESOURCE_EXHAUSTED.withDescription("the client sent nothing for "
-                        + stallMillis + " ms; " + size + " bytes had arrived"));
-                continue;
-            }
-            if (next == END) {
-                ended = true;
-                continue;
-            }
+            advance();
+        }
+    }
+
+    /**
+     * Waits for the upload's first chunk, as long as a read waits for the next one. Call it
+     * once, before the first read.
+     *
+     * @return {@code false} when the upload ended or failed before any content arrived;
+     *         {@link #failure()} is {@code null} for one that ended
+     */
+    boolean awaitContent() throws InterruptedIOException {
+        advance();
+        return failure == null && !ended;
+    }
+
+    /** Takes the call's next chunk, or notes that the upload ended or the client stalled. */
+    private void advance() throws InterruptedIOException {
+        ByteString next;
+        try {
+            next = queue.poll(stallMillis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted waiting for the upload");
+        }
+        if (next == null) {
+            fail(Status.RESOURCE_EXHAUSTED.withDescription("the client sent nothing for "
+                    + stallMillis + " ms; " + size + " bytes had arrived"));
+        } else if (next == END) {
+            ended = true;
+        } else {
             requestOne.run();
             current = next.newInput();
         }
