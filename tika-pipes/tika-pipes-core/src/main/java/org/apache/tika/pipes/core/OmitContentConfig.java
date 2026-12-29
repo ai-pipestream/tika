@@ -23,9 +23,9 @@ import org.apache.tika.annotation.TikaComponent;
 /**
  * Opt-in for PASSBACK_ALL: the worker removes the extracted text ({@code TIKA_CONTENT})
  * from every entry of a result before it passes the result back. The metadata filters and
- * text inference have run on the text by then. A parent that emits the passed-back results
- * emits them without the text. Ignored under any other emit strategy. tika-grpc sets it
- * for ParseBytes.
+ * text inference have run on the text by then; an RMETA parse with neither does not build
+ * the text at all. A parent that emits the passed-back results emits them without the text.
+ * Ignored under any other emit strategy. tika-grpc sets it for every v2 request.
  */
 @TikaComponent(name = "omit-content-config")
 public class OmitContentConfig implements Serializable {

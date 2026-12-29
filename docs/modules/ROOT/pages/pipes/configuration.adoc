@@ -261,7 +261,7 @@ These settings control how parsed results are batched before sending to emitters
 
 === Leaving the extracted text out of a passed-back result
 
-With `PASSBACK_ALL`, `omit-content-config` in `parse-context` makes the forked PipesServer remove the extracted text (`tk:content`) from every entry of a result before it passes the result back. The metadata filters and text inference run on the text first. A parent that emits the passed-back results emits them without the text. The option is ignored under `DYNAMIC` and `EMIT_ALL`. tika-grpc sets it for `ParseBytes`.
+With `PASSBACK_ALL`, `omit-content-config` in `parse-context` makes the forked PipesServer remove the extracted text (`tk:content`) from every entry of a result before it passes the result back. The metadata filters and text inference run on the text first. In `RMETA` mode with neither of them, the text is not built at all, and `tk:content-handler-type` is absent; the write limit of the content handler still applies. A parent that emits the passed-back results emits them without the text. The option is ignored under `DYNAMIC` and `EMIT_ALL`. tika-grpc sets it, with `PASSBACK_ALL`, for every v2 request.
 
 [source,json]
 ----

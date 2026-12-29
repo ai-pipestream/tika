@@ -658,6 +658,9 @@ class PipesWorker implements Callable<PipesResult> {
             return new ParseDataOrPipesResult(null,
                     new PipesResult(PipesResult.RESULT_STATUS.FETCHER_INITIALIZATION_EXCEPTION, ExceptionUtils.format(e, parseContext)));
         }
+        if (emitHandler.isContentUnused(localContext)) {
+            parseHandler.ignoreContent(localContext);
+        }
         // Use newMetadata() to apply any configured write limits
         Metadata metadata = localContext.newMetadata();
         // Carry the caller's resource name and Content-Type detection hints (see javadoc).

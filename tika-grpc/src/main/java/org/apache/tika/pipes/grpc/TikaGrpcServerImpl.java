@@ -779,6 +779,16 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         }
     }
 
+    /**
+     * For a request answered with a v2 Document: the result is passed back, never emitted, and
+     * carries no extracted text. Replaces what the request says.
+     */
+    static void answerWithDocument(ParseContext parseContext) {
+        parseContext.set(EmitStrategyConfig.class,
+                new EmitStrategyConfig(EmitStrategy.PASSBACK_ALL));
+        parseContext.set(OmitContentConfig.class, new OmitContentConfig());
+    }
+
     private ParseBytesOutcome stageAndParse(InputStream content, String resourceNameHint,
                                             ParseContext requestContext, Dispatch dispatch)
             throws IOException {
@@ -788,11 +798,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         }
         long fetchParseStart = System.nanoTime();
         ParseContext parseContext = requestContext == null ? new ParseContext() : requestContext;
-        // The reply is the only output of ParseBytes: no result goes to an emitter.
-        parseContext.set(EmitStrategyConfig.class,
-                new EmitStrategyConfig(EmitStrategy.PASSBACK_ALL));
-        // The Document does not carry the extracted text, so the worker leaves it out of its reply.
-        parseContext.set(OmitContentConfig.class, new OmitContentConfig());
+        answerWithDocument(parseContext);
         ParseBytesSpool.Payload staged;
         try {
             staged = spool.stage(content, resourceNameHint, parseContext);

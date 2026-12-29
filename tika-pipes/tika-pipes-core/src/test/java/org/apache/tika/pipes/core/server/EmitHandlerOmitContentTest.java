@@ -17,17 +17,24 @@
 package org.apache.tika.pipes.core.server;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
 import org.apache.tika.metadata.Metadata;
 import org.apache.tika.metadata.TikaCoreProperties;
+import org.apache.tika.metadata.filter.IncludeFieldMetadataFilter;
+import org.apache.tika.metadata.filter.MetadataFilter;
+import org.apache.tika.metadata.filter.NoOpFilter;
 import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.ParseRecord;
+import org.apache.tika.parser.inference.InferenceDispatcher;
 import org.apache.tika.pipes.api.FetchEmitTuple;
 import org.apache.tika.pipes.api.ParseMode;
 import org.apache.tika.pipes.api.PipesResult;
@@ -43,6 +50,7 @@ import org.apache.tika.pipes.core.emitter.EmitDataImpl;
 public class EmitHandlerOmitContentTest {
 
     private static final String TITLE = "dc:title";
+    private static final MetadataFilter FILTER = new IncludeFieldMetadataFilter(Set.of(TITLE));
 
     @Test
     public void passbackAllOmitsContentFromEveryEntry() {
@@ -94,6 +102,42 @@ public class EmitHandlerOmitContentTest {
     @Test
     public void passbackAllKeepsContentWithoutTheConfig() {
         assertContentKept(passBack(context(EmitStrategy.PASSBACK_ALL)));
+    }
+
+    @Test
+    public void contentNobodyReadsIsUnused() {
+        ParseContext parseContext = context(EmitStrategy.PASSBACK_ALL);
+        parseContext.set(OmitContentConfig.class, new OmitContentConfig());
+
+        assertTrue(contentUnused(NoOpFilter.NOOP_FILTER, null, parseContext));
+        assertFalse(contentUnused(FILTER, null, parseContext), "the configured filter");
+        assertFalse(contentUnused(NoOpFilter.NOOP_FILTER, new InferenceDispatcher(List.of()),
+                parseContext), "text inference");
+
+        parseContext.set(MetadataFilter.class, FILTER);
+        assertFalse(contentUnused(NoOpFilter.NOOP_FILTER, null, parseContext),
+                "the request's filter");
+        parseContext.set(MetadataFilter.class, new NoOpFilter());
+        assertTrue(contentUnused(FILTER, null, parseContext),
+                "the request's filter replaces the configured one");
+    }
+
+    @Test
+    public void contentIsUsedWhereTheOptionDoesNotApply() {
+        ParseContext dynamic = context(EmitStrategy.DYNAMIC);
+        dynamic.set(OmitContentConfig.class, new OmitContentConfig());
+
+        assertFalse(contentUnused(NoOpFilter.NOOP_FILTER, null, dynamic));
+        assertFalse(contentUnused(NoOpFilter.NOOP_FILTER, null,
+                context(EmitStrategy.PASSBACK_ALL)));
+    }
+
+    private static boolean contentUnused(MetadataFilter configuredFilter,
+                                         InferenceDispatcher inference,
+                                         ParseContext parseContext) {
+        return new EmitHandler(configuredFilter, inference, EmitStrategy.EMIT_ALL, null, null,
+                EmitStrategyConfig.DEFAULT_DIRECT_EMIT_THRESHOLD_BYTES)
+                .isContentUnused(parseContext);
     }
 
     private static void assertContentKept(PipesResult result) {

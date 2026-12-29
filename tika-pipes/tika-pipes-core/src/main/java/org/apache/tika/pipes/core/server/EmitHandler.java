@@ -182,16 +182,29 @@ class EmitHandler {
     }
 
     /**
+     * Whether nothing reads the extracted content: it is not passed back, and neither text
+     * inference nor a metadata filter runs. Any filter counts as a reader.
+     */
+    boolean isContentUnused(ParseContext parseContext) {
+        return isContentOmitted(parseContext) && inferenceDispatcher == null
+                && parseContext.get(MetadataFilter.class, defaultMetadataFilter)
+                instanceof NoOpFilter;
+    }
+
+    /** {@code omit-content-config} applies only under PASSBACK_ALL. */
+    private boolean isContentOmitted(ParseContext parseContext) {
+        OmitContentConfig config = parseContext.get(OmitContentConfig.class);
+        return config != null && config.isEnabled()
+                && effectiveStrategy(parseContext) == EmitStrategy.PASSBACK_ALL;
+    }
+
+    /**
      * Under {@code omit-content-config} + PASSBACK_ALL, removes the extracted content from
      * every entry of a result that is passed back. Before {@link #maybeMoveContentToBytes},
      * so the content does not travel as bytes either.
      */
     private void maybeOmitContent(List<Metadata> metadataList, ParseContext parseContext) {
-        OmitContentConfig config = parseContext.get(OmitContentConfig.class);
-        if (config == null || !config.isEnabled()) {
-            return;
-        }
-        if (effectiveStrategy(parseContext) != EmitStrategy.PASSBACK_ALL) {
+        if (!isContentOmitted(parseContext)) {
             return;
         }
         for (Metadata metadata : metadataList) {
