@@ -61,6 +61,7 @@ import org.apache.tika.pipes.api.pipesiterator.PipesIteratorFactory;
 import org.apache.tika.pipes.core.EmitStrategy;
 import org.apache.tika.pipes.core.EmitStrategyConfig;
 import org.apache.tika.pipes.core.Lease;
+import org.apache.tika.pipes.core.OmitContentConfig;
 import org.apache.tika.pipes.core.PipesConfig;
 import org.apache.tika.pipes.core.PipesException;
 import org.apache.tika.pipes.core.PipesParser;
@@ -778,6 +779,16 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         }
     }
 
+    /**
+     * For a request answered with a v2 Document: the result is passed back, never emitted, and
+     * carries no extracted text. Replaces what the request says.
+     */
+    static void answerWithDocument(ParseContext parseContext) {
+        parseContext.set(EmitStrategyConfig.class,
+                new EmitStrategyConfig(EmitStrategy.PASSBACK_ALL));
+        parseContext.set(OmitContentConfig.class, new OmitContentConfig());
+    }
+
     private ParseBytesOutcome stageAndParse(InputStream content, String resourceNameHint,
                                             ParseContext requestContext, Dispatch dispatch)
             throws IOException {
@@ -787,9 +798,7 @@ class TikaGrpcServerImpl extends TikaGrpc.TikaImplBase {
         }
         long fetchParseStart = System.nanoTime();
         ParseContext parseContext = requestContext == null ? new ParseContext() : requestContext;
-        // The reply is the only output of ParseBytes: no result goes to an emitter.
-        parseContext.set(EmitStrategyConfig.class,
-                new EmitStrategyConfig(EmitStrategy.PASSBACK_ALL));
+        answerWithDocument(parseContext);
         ParseBytesSpool.Payload staged;
         try {
             staged = spool.stage(content, resourceNameHint, parseContext);

@@ -401,6 +401,7 @@ class TikaGrpcV2ServerImpl extends TikaV2ServiceGrpc.TikaV2ServiceImplBase {
         if (parseContext == null) {
             return false;
         }
+        TikaGrpcServerImpl.answerWithDocument(parseContext);
         if (!cancellation.begin()) {
             return false;
         }

@@ -49,6 +49,13 @@ Release 4.4.0 - ???
      pipes.numClients by default; a request over it gets RESOURCE_EXHAUSTED before
      its content is staged) (TIKA-4795).
 
+   * tika-grpc v2: the worker no longer passes back the extracted text, which a
+     Document does not carry, and does not build it unless a metadata filter or
+     text inference reads it. tk:content-handler-type is absent when no text was
+     built. FetchAndParse of a text over the DYNAMIC emit threshold no longer fails
+     with EMITTER_NOT_FOUND. The new parse-context option omit-content-config does
+     the same for any request under PASSBACK_ALL (TIKA-4795).
+
    * tika-grpc v2: a busy pool, a pipes runtime or fetcher that failed to start, and
      an unknown fetcher close the call with RESOURCE_EXHAUSTED, UNAVAILABLE or
      NOT_FOUND instead of OK with a failed Document; a busy answer carries a

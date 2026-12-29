@@ -48,6 +48,7 @@ import org.apache.tika.pipes.api.emitter.StreamEmitter;
 import org.apache.tika.pipes.core.ContentBytesConfig;
 import org.apache.tika.pipes.core.EmitStrategy;
 import org.apache.tika.pipes.core.EmitStrategyConfig;
+import org.apache.tika.pipes.core.OmitContentConfig;
 import org.apache.tika.pipes.core.PassbackFilter;
 import org.apache.tika.pipes.core.emitter.EmitDataImpl;
 import org.apache.tika.pipes.core.emitter.EmitterManager;
@@ -162,6 +163,7 @@ class EmitHandler {
                     && emitterManager.getAllIds().contains(emitterId);
             boolean willEmit = forceEmit || shouldEmit(parseMode, parseData, emitDataTuple, parseContext);
             if (!willEmit) {
+                maybeOmitContent(parseData.getMetadataList(), parseContext);
                 maybeMoveContentToBytes(parseMode, emitDataTuple, parseContext);
             }
             if (willEmit) {
@@ -176,6 +178,37 @@ class EmitHandler {
             }
         } else {
             return new PipesResult(PipesResult.RESULT_STATUS.PARSE_EXCEPTION_NO_EMIT, stack);
+        }
+    }
+
+    /**
+     * Whether nothing reads the extracted content: it is not passed back, and neither text
+     * inference nor a metadata filter runs. Any filter counts as a reader.
+     */
+    boolean isContentUnused(ParseContext parseContext) {
+        return isContentOmitted(parseContext) && inferenceDispatcher == null
+                && parseContext.get(MetadataFilter.class, defaultMetadataFilter)
+                instanceof NoOpFilter;
+    }
+
+    /** {@code omit-content-config} applies only under PASSBACK_ALL. */
+    private boolean isContentOmitted(ParseContext parseContext) {
+        OmitContentConfig config = parseContext.get(OmitContentConfig.class);
+        return config != null && config.isEnabled()
+                && effectiveStrategy(parseContext) == EmitStrategy.PASSBACK_ALL;
+    }
+
+    /**
+     * Under {@code omit-content-config} + PASSBACK_ALL, removes the extracted content from
+     * every entry of a result that is passed back. Before {@link #maybeMoveContentToBytes},
+     * so the content does not travel as bytes either.
+     */
+    private void maybeOmitContent(List<Metadata> metadataList, ParseContext parseContext) {
+        if (!isContentOmitted(parseContext)) {
+            return;
+        }
+        for (Metadata metadata : metadataList) {
+            metadata.remove(TikaCoreProperties.TIKA_CONTENT);
         }
     }
 
@@ -297,17 +330,20 @@ class EmitHandler {
     }
 
 
+    /** The request's emit strategy when it sets one, otherwise the configured one. */
+    private EmitStrategy effectiveStrategy(ParseContext parseContext) {
+        EmitStrategyConfig overrideConfig = parseContext.get(EmitStrategyConfig.class);
+        return overrideConfig == null ? emitStrategy : overrideConfig.getType();
+    }
+
     private boolean shouldEmit(ParseMode parseMode, MetadataListAndEmbeddedBytes parseData,
                                EmitDataImpl emitDataTuple, ParseContext parseContext) {
-        EmitStrategy strategy = emitStrategy;
+        EmitStrategy strategy = effectiveStrategy(parseContext);
         long thresholdBytes = directEmitThresholdBytes;
 
         EmitStrategyConfig overrideConfig = parseContext.get(EmitStrategyConfig.class);
-        if (overrideConfig != null) {
-            strategy = overrideConfig.getType();
-            if (overrideConfig.getThresholdBytes() != null) {
-                thresholdBytes = overrideConfig.getThresholdBytes();
-            }
+        if (overrideConfig != null && overrideConfig.getThresholdBytes() != null) {
+            thresholdBytes = overrideConfig.getThresholdBytes();
         }
 
         // UNPACK mode: PipesWorker has already emitted the bytes

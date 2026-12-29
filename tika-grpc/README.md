@@ -42,7 +42,9 @@ A `Document` holds:
    parser, and the source SHA-256 when a digester is configured) and a typed
    `ParseStatus`.
 
-The extracted text (`tk:content`) is not part of the `Document`.
+The extracted text (`tk:content`) is not part of the `Document`, so the worker does not
+build it unless a metadata filter or text inference reads it. A `Document` whose text was
+not built has no `tk:content-handler-type`.
 
 [docs/v2-document-contract.md](docs/v2-document-contract.md) explains the design: how
 values get their types, which outcomes are a Document status and which a gRPC status,
@@ -58,9 +60,9 @@ The contract is held by tests, so a change to it is deliberate:
   typed that Tika does not declare, and a single-valued field never hides a second value.
 - `TikaGrpcV2StatusContractTest` decides the v2 answer for every pipes result status, and
   fails when tika-pipes adds one nobody has decided.
-- `TikaGrpcV1V2ParityTest` checks, through real forked workers, that every v1 field is in
-  the v2 Document with the same value, and that the unary, server-streaming and bidi RPCs
-  return the same Document.
+- `TikaGrpcV1V2ParityTest` checks, through real forked workers, that every v1 field but the
+  text and its handler type is in the v2 Document with the same value, and that the unary,
+  server-streaming and bidi RPCs return the same Document.
 
 ### v2 errors, overload and cancellation
 

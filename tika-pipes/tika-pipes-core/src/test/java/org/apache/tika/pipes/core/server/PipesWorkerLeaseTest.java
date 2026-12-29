@@ -67,7 +67,8 @@ public class PipesWorkerLeaseTest {
                 new EmitKey("e", "k"), new Metadata(), new ParseContext(),
                 FetchEmitTuple.ON_PARSE_EXCEPTION.EMIT);
         PipesWorker worker = new PipesWorker(tuple, new ParseContext(), null, leases,
-                new FetchHandler(null, leases), parseHandler, null, null, ParseMode.RMETA);
+                new FetchHandler(null, leases), parseHandler,
+                new EmitHandler(null, null, null, null, leases, 0), null, ParseMode.RMETA);
 
         if (parseThrows) {
             assertThrows(IllegalStateException.class, worker::call);

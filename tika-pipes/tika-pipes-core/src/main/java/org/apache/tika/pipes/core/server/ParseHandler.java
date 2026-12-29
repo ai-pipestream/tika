@@ -53,6 +53,7 @@ import org.apache.tika.pipes.api.FetchEmitTuple;
 import org.apache.tika.pipes.api.ParseMode;
 import org.apache.tika.pipes.core.extractor.UnpackConfig;
 import org.apache.tika.pipes.core.extractor.UnpackedByteCount;
+import org.apache.tika.sax.BasicContentHandlerFactory;
 import org.apache.tika.sax.ContentHandlerFactory;
 import org.apache.tika.sax.RecursiveParserWrapperHandler;
 import org.apache.tika.utils.ExceptionUtils;
@@ -138,6 +139,20 @@ class ParseHandler {
         return defaultContentHandlerFactory;
     }
 
+    /**
+     * Makes an RMETA parse with a {@link BasicContentHandlerFactory} build no text; the write
+     * limit still applies. Other parse modes and factories keep their handler.
+     */
+    void ignoreContent(ParseContext parseContext) {
+        if (getParseMode(parseContext) == ParseMode.RMETA && getContentHandlerFactory(parseContext)
+                instanceof BasicContentHandlerFactory configured) {
+            BasicContentHandlerFactory ignore = new BasicContentHandlerFactory(
+                    BasicContentHandlerFactory.HANDLER_TYPE.IGNORE, configured.getWriteLimit());
+            ignore.setThrowOnWriteLimitReached(configured.isThrowOnWriteLimitReached());
+            ignore.setValidateXHTML(configured.isValidateXHTML());
+            parseContext.set(ContentHandlerFactory.class, ignore);
+        }
+    }
 
 
     private void _preParse(FetchEmitTuple t, TikaInputStream tis, Metadata metadata,

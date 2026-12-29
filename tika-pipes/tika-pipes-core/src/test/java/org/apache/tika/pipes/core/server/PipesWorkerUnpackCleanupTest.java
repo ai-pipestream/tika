@@ -103,9 +103,9 @@ public class PipesWorkerUnpackCleanupTest {
         FetchEmitTuple tuple = new FetchEmitTuple("id", new FetchKey("fsf", "missing.txt"),
                 new EmitKey("fse", "missing.txt"), new Metadata(), context,
                 FetchEmitTuple.ON_PARSE_EXCEPTION.EMIT);
-        return new PipesWorker(tuple, context, null, new TaskLeases(null, null), fetchHandler,
-                parseHandler, null,
-                null, ParseMode.UNPACK);
+        TaskLeases leases = new TaskLeases(null, null);
+        return new PipesWorker(tuple, context, null, leases, fetchHandler, parseHandler,
+                new EmitHandler(null, null, null, null, leases, 0), null, ParseMode.UNPACK);
     }
 
     private static void assertTempDirGone(ParseContext context, boolean frictionless) {

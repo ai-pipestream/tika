@@ -78,6 +78,9 @@ class TikaGrpcV1V2ParityTest {
     private static final String FETCHER_ID = "nick1.is.cool.super-fs";
     private static final List<String> FIXTURES =
             List.of("014760.docx", "017091.docx", "017097.docx", "018367.docx");
+    /** The extracted text and the handler that built it: v1 only, the Document has no text. */
+    private static final Set<String> TEXT_KEYS = Set.of(TikaCoreProperties.TIKA_CONTENT.getName(),
+            TikaCoreProperties.TIKA_CONTENT_HANDLER_TYPE.getName());
     /** Keys whose value differs from one parse of the same file to the next. */
     private static final Set<String> VOLATILE = Set.of("tk:parse-time-millis", "fs:accessed");
     private static final String SHA256_KEY =
@@ -179,8 +182,7 @@ class TikaGrpcV1V2ParityTest {
             for (Map.Entry<String, String> field : v1Reply.getFieldsMap().entrySet()) {
                 String key = field.getKey();
                 String v1Value = field.getValue().trim();
-                if (key.equals(TikaCoreProperties.TIKA_CONTENT.getName()) || v1Value.isEmpty()
-                        || VOLATILE.contains(key)) {
+                if (TEXT_KEYS.contains(key) || v1Value.isEmpty() || VOLATILE.contains(key)) {
                     continue;
                 }
                 String where = fetchKey + " " + key;
