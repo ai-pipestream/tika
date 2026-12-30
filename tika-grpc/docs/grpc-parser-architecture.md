@@ -244,7 +244,7 @@ fills up.
 | Hop | Held at most | Who waits |
 |---|---|---|
 | client to tika-grpc, the upload | 4 chunks | the client: tika-grpc asks gRPC for another chunk only when one is taken |
-| tika-grpc to worker | 4 pieces of 256 KiB | tika-grpc: the worker asks for a piece only when the parser reads |
+| tika-grpc to worker | 32 pieces of 256 KiB (8 MiB) | tika-grpc: the worker asks for a piece only when the parser reads |
 | worker to service | what the connection takes | `requests.send` in your parser |
 | service to worker | 1 reply | the service, until `map` has returned |
 | worker to tika-grpc | 16 finished documents | the parse |
@@ -260,7 +260,7 @@ cut off with `RESOURCE_EXHAUSTED`, so a stuck client cannot hold a worker foreve
 
 On the streaming paths the document never becomes a file.
 
-![A spooled document is written to a temporary file in full and then read back by the parser. A streamed document goes from the socket to the parser through a window of four pieces held in memory, and no file is written.](images/grpc-parser-no-disk.svg)
+![A spooled document is written to a temporary file in full and then read back by the parser. A streamed document goes from the socket to the parser through a window of 32 pieces held in memory, and no file is written.](images/grpc-parser-no-disk.svg)
 
 There are three reasons to care:
 

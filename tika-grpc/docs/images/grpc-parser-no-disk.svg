@@ -16,7 +16,7 @@
   limitations under the License.
 -->
   <title id="t">Spooling to a temporary file and streaming without one</title>
-  <desc id="d">A spooled document is written to a temporary file in full and then read back by the parser. A streamed document goes from the socket to the parser through a window of four pieces held in memory, and no file is written.</desc>
+  <desc id="d">A spooled document is written to a temporary file in full and then read back by the parser. A streamed document goes from the socket to the parser through a window of 32 pieces held in memory, and no file is written.</desc>
   <style>
     svg {
       --bg: #f6f8fa; --panel: #ffffff; --line: #d0d7de; --text: #1f2328; --muted: #59636e;
@@ -136,6 +136,6 @@
   <rect class="pk in" x="615" y="230" width="12" height="8" rx="2" style="--dx: 153px; --t: 2.4s; animation-delay: -0s"/>
   <rect class="pk in" x="615" y="230" width="12" height="8" rx="2" style="--dx: 153px; --t: 2.4s; animation-delay: -0.8s"/>
   <rect class="pk in" x="615" y="230" width="12" height="8" rx="2" style="--dx: 153px; --t: 2.4s; animation-delay: -1.6s"/>
-  <text x="570" y="266" class="s" text-anchor="middle">4 pieces in memory</text>
+  <text x="570" y="266" class="s" text-anchor="middle">up to 32 pieces in memory</text>
   <text x="250" y="298">Only the pieces in flight exist. If the JVM is killed, there is nothing left to clean up.</text>
 </svg>

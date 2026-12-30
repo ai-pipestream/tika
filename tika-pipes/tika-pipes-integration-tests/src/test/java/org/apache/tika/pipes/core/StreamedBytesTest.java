@@ -84,7 +84,7 @@ public class StreamedBytesTest {
             PipesResult result = client.process(tuple("blob.bin", zeros, null));
 
             assertEquals(PipesResult.RESULT_STATUS.PARSE_SUCCESS, result.status());
-            assertTrue(zeros.served < 4 * 1024 * 1024, "the worker asked for "
+            assertTrue(zeros.served < 12 * 1024 * 1024, "the worker asked for "
                     + zeros.served + " bytes of " + size);
             // the replies to what it asked for and did not read were skipped, in order
             assertReadThrough(client, 1024 * 1024);
