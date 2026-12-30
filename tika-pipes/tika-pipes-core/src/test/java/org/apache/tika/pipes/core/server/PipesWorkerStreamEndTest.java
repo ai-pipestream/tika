@@ -126,7 +126,8 @@ public class PipesWorkerStreamEndTest {
         ParseContext parseContext = new ParseContext();
         parseContext.set(EmbeddedStream.class, stream);
         return new PipesWorker(tuple, parseContext, null, leases,
-                new FetchHandler(null, leases), parseHandler, null, null, ParseMode.RMETA);
+                new FetchHandler(null, leases), parseHandler,
+                new EmitHandler(null, null, null, null, leases, 0), null, ParseMode.RMETA);
     }
 
     private interface Parse {
