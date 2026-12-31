@@ -23,14 +23,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import org.apache.tika.config.loader.TikaJsonConfig;
@@ -98,6 +103,105 @@ public class StreamedBytesTest {
             String trace = container.get(TikaCoreProperties.CONTAINER_EXCEPTION);
             assertTrue(trace != null && trace.contains("the upload was cut off"),
                     result.status() + ": " + trace);
+            assertEquals(0, failing.readsAfterEnd, "the source was read again after it failed");
+            assertReadThrough(client, 1024 * 1024);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    public void aSourceThatThrowsUncheckedFailsTheParseAndTheClientCarriesOn(@TempDir Path tmp)
+            throws Exception {
+        try (PipesClient client = client(tmp, PluginsTestHelper.DEFAULT_TEMPLATE_NAME)) {
+            assertFailsTheParse(client, new Source(8L * 1024 * 1024, 1024 * 1024) {
+                @Override
+                void fail() {
+                    throw new IllegalStateException("the source broke");
+                }
+            }, "the source broke");
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    public void aSourceThatTimesOutFailsTheParseAndTheClientCarriesOn(@TempDir Path tmp)
+            throws Exception {
+        try (PipesClient client = client(tmp, PluginsTestHelper.DEFAULT_TEMPLATE_NAME)) {
+            assertFailsTheParse(client, new Source(8L * 1024 * 1024, 1024 * 1024) {
+                @Override
+                void fail() throws IOException {
+                    throw new SocketTimeoutException("the source timed out");
+                }
+            }, "the source timed out");
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    public void aParseThatEndsWhileTheSourceWaitsReturnsAndTheClientCarriesOn(@TempDir Path tmp)
+            throws Exception {
+        try (PipesClient client = client(tmp, PluginsTestHelper.DEFAULT_TEMPLATE_NAME)) {
+            AtomicBoolean interrupted = new AtomicBoolean();
+            // octet-stream: the parse ends after detection, with pieces still asked for
+            Source waiting = new Source(32L * 1024 * 1024, 1024 * 1024) {
+                @Override
+                byte at(long pos) {
+                    return 0;
+                }
+
+                @Override
+                void fail() throws IOException {
+                    try {
+                        new CountDownLatch(1).await();
+                    } catch (InterruptedException e) {
+                        interrupted.set(true);
+                        throw new InterruptedIOException("interrupted waiting for bytes");
+                    }
+                }
+            };
+            PipesResult result = client.process(tuple("blob.bin", waiting, null));
+
+            assertEquals(PipesResult.RESULT_STATUS.PARSE_SUCCESS, result.status());
+            assertTrue(interrupted.get(), "the read that waited was not ended");
+            assertReadThrough(client, 1024 * 1024);
+        }
+    }
+
+    @Test
+    @Timeout(20)
+    public void anInterruptedCallerReturnsOnlyOnceTheSourceIsNoLongerRead(@TempDir Path tmp)
+            throws Exception {
+        try (PipesClient client = client(tmp, PluginsTestHelper.DEFAULT_TEMPLATE_NAME)) {
+            Thread caller = Thread.currentThread();
+            AtomicBoolean readEnded = new AtomicBoolean();
+            // octet-stream: the parse ends after detection, while a read of the source waits
+            Source slowToStop = new Source(32L * 1024 * 1024, 1024 * 1024) {
+                @Override
+                byte at(long pos) {
+                    return 0;
+                }
+
+                @Override
+                void fail() throws IOException {
+                    try {
+                        new CountDownLatch(1).await();
+                    } catch (InterruptedException e) {
+                        // the client is ending this read: interrupt its caller, and take a while
+                        caller.interrupt();
+                        long until = System.nanoTime() + 300_000_000L;
+                        while (System.nanoTime() < until) {
+                            Thread.onSpinWait();
+                        }
+                        readEnded.set(true);
+                        throw new InterruptedIOException("interrupted waiting for bytes");
+                    }
+                }
+            };
+            PipesResult result = client.process(tuple("blob.bin", slowToStop, null));
+
+            assertTrue(readEnded.get(), "the client returned while the source was being read");
+            assertTrue(Thread.interrupted(), "the caller's interrupt was lost");
+            assertEquals(PipesResult.RESULT_STATUS.PARSE_SUCCESS, result.status());
             assertReadThrough(client, 1024 * 1024);
         }
     }
@@ -122,12 +226,25 @@ public class StreamedBytesTest {
         }
     }
 
+    private static void assertFailsTheParse(PipesClient client, Source source, String reason)
+            throws Exception {
+        PipesResult result = client.process(tuple("cut.txt", source, null));
+
+        assertNotEquals(PipesResult.RESULT_STATUS.PARSE_SUCCESS, result.status());
+        String trace = result.emitData().getMetadataList().get(0)
+                .get(TikaCoreProperties.CONTAINER_EXCEPTION);
+        assertTrue(trace != null && trace.contains(reason), result.status() + ": " + trace);
+        assertEquals(0, source.readsAfterEnd, "the source was read again after it failed");
+        assertReadThrough(client, 1024 * 1024);
+    }
+
     private static void assertReadThrough(PipesClient client, long size) throws Exception {
         Source text = new Source(size, -1);
         PipesResult result = client.process(tuple("big.txt", text, null));
 
         assertEquals(PipesResult.RESULT_STATUS.PARSE_SUCCESS, result.status());
         assertEquals(size, text.served);
+        assertEquals(0, text.readsAfterEnd, "the source was read again after its end");
         String content = result.emitData().getMetadataList().get(0)
                 .get(TikaCoreProperties.TIKA_CONTENT);
         assertTrue(content.contains("line 0000000"));
@@ -168,13 +285,16 @@ public class StreamedBytesTest {
     }
 
     /**
-     * {@code size} bytes of numbered lines, made as they are read; fails once
+     * {@code size} bytes of numbered lines, made as they are read; calls {@link #fail()} once
      * {@code failAt} bytes are served, if that is not negative.
      */
     private static class Source extends InputStream {
         private final long size;
         private final long failAt;
+        private boolean over;
         long served;
+        /** Reads made after the end or a failure was answered. */
+        int readsAfterEnd;
 
         Source(long size, long failAt) {
             this.size = size;
@@ -185,6 +305,10 @@ public class StreamedBytesTest {
             return line(pos / LINE).getBytes(US_ASCII)[(int) (pos % LINE)];
         }
 
+        void fail() throws IOException {
+            throw new IOException("the upload was cut off");
+        }
+
         @Override
         public int read() throws IOException {
             byte[] one = new byte[1];
@@ -193,10 +317,15 @@ public class StreamedBytesTest {
 
         @Override
         public int read(byte[] b, int off, int len) throws IOException {
+            if (over) {
+                readsAfterEnd++;
+            }
             if (failAt >= 0 && served >= failAt) {
-                throw new IOException("the upload was cut off");
+                over = true;
+                fail();
             }
             if (served >= size) {
+                over = true;
                 return -1;
             }
             int n = (int) Math.min(len, size - served);

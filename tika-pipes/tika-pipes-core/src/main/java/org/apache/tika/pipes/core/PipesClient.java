@@ -26,13 +26,14 @@ import java.io.Closeable;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.InterruptedIOException;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -99,8 +100,8 @@ public class PipesClient implements Closeable {
      */
     private volatile long connectionGeneration = Long.MAX_VALUE;
     private int filesProcessed = 0;
-    // reused across CONTENT_REQUESTs; a chunk is copied out before it is written
-    private byte[] contentBuffer;
+    // answers the current request's CONTENT_REQUESTs; null until the worker asks for a piece
+    private ContentSender contentSender;
 
     // Per-parse timing scratch. A PipesClient serves one parse at a time (the pool hands
     // out an exclusive client), so plain fields are safe and avoid per-parse allocation.
@@ -302,7 +303,11 @@ public class PipesClient implements Closeable {
 
         try {
             writeTask(t);
-            result = waitForServer(t, intermediateResult);
+            try {
+                result = waitForServer(t, intermediateResult);
+            } finally {
+                stopContentSender();
+            }
             filesProcessed++;
             // Update server manager's file counter for maxFilesProcessedPerProcess tracking
             serverManager.incrementFilesProcessed(pipesConfig.getMaxFilesProcessedPerProcess());
@@ -535,8 +540,14 @@ public class PipesClient implements Closeable {
 
                 // Send ACK only for messages that require it
                 if (msg.type().requiresAck()) {
+                    if (msg.type() != PipesMessageType.INTERMEDIATE_RESULT) {
+                        // this ACK ends the request: no content reply may follow it
+                        stopContentSender();
+                    }
                     long ackStart = System.nanoTime();
-                    PipesMessage.ack().write(tuple.output);
+                    synchronized (tuple.output) {
+                        PipesMessage.ack().write(tuple.output);
+                    }
                     tAckNanos += System.nanoTime() - ackStart;
                 }
 
@@ -566,7 +577,10 @@ public class PipesClient implements Closeable {
                         deliverEmbedded(t, msg.payload());
                         break;
                     case CONTENT_REQUEST:
-                        sendContent(t, tuple.output, msg.requestedBytes());
+                        if (contentSender == null) {
+                            contentSender = new ContentSender(t, tuple.output);
+                        }
+                        contentSender.ask(msg.requestedBytes());
                         break;
                     case WORKING:
                         // No-op: receiving anything at all -- including this heartbeat --
@@ -655,39 +669,119 @@ public class PipesClient implements Closeable {
         }
     }
 
+    private void stopContentSender() {
+        ContentSender sender = contentSender;
+        if (sender != null) {
+            sender.stop();
+            contentSender = null;
+        }
+    }
+
     /**
-     * Answers one CONTENT_REQUEST from the tuple's {@link StreamedBytes}: the next piece, the
-     * end, or why the bytes stopped. Blocks while the caller's stream waits for its bytes; the
-     * stream's own limits bound that wait.
+     * Answers one request's CONTENT_REQUESTs from the tuple's {@link StreamedBytes}, in the
+     * order they came, on a thread of its own. The thread that reads the worker's frames hands
+     * each request over and reads on, so results and ACKs do not wait for the caller's stream
+     * to have bytes. The wait for bytes holds no lock; each reply is written whole under the
+     * output's lock.
      */
-    private void sendContent(FetchEmitTuple t, DataOutputStream output, int requestedBytes)
-            throws IOException, InterruptedException {
-        StreamedBytes streamed = t.getParseContext() == null
-                ? null : t.getParseContext().get(StreamedBytes.class);
-        if (streamed == null || streamed.getStream() == null) {
-            PipesMessage.contentError("the request has no streamed bytes").write(output);
-            return;
+    private final class ContentSender implements Runnable {
+        private final StreamedBytes streamed;
+        private final DataOutputStream output;
+        private final BlockingQueue<Integer> requests = new LinkedBlockingQueue<>();
+        private final Thread thread;
+        private volatile boolean stopped;
+        // reused across CONTENT_REQUESTs; a chunk is copied out before it is written
+        private byte[] buffer = new byte[0];
+        // the stream's end or failure; it answers every later request
+        private PipesMessage last;
+
+        ContentSender(FetchEmitTuple t, DataOutputStream output) {
+            this.streamed = t.getParseContext() == null
+                    ? null : t.getParseContext().get(StreamedBytes.class);
+            this.output = output;
+            this.thread = new Thread(this, "pipes-content-sender-" + pipesClientId);
+            this.thread.setDaemon(true);
+            this.thread.start();
         }
-        int max = Math.max(1, Math.min(requestedBytes, maxIpcPayloadBytes));
-        if (contentBuffer == null || contentBuffer.length < max) {
-            contentBuffer = new byte[max];
+
+        void ask(int requestedBytes) {
+            requests.add(requestedBytes);
         }
-        PipesMessage reply;
-        try {
-            int n = 0;
-            while (n == 0) {
-                n = streamed.getStream().read(contentBuffer, 0, max);
+
+        /** Once this returns, nothing more is written and the caller's stream is not read. */
+        void stop() {
+            // under the lock, so the interrupt never lands in the middle of a frame
+            synchronized (output) {
+                stopped = true;
+                thread.interrupt();
             }
-            reply = n < 0 ? PipesMessage.contentEnd()
-                    : PipesMessage.contentChunk(contentBuffer, n);
-        } catch (InterruptedIOException e) {
-            throw new InterruptedException("interrupted while reading the streamed bytes");
-        } catch (IOException e) {
-            // the caller's source failed, not this connection: the worker fails the parse
-            reply = PipesMessage.contentError(e.getMessage() == null
-                    ? e.getClass().getName() : e.getMessage());
+            // an interrupt of the caller must not leave the sender reading the stream
+            boolean interrupted = false;
+            while (thread.isAlive()) {
+                try {
+                    thread.join();
+                } catch (InterruptedException e) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
-        reply.write(output);
+
+        @Override
+        public void run() {
+            try {
+                while (true) {
+                    PipesMessage reply = next(requests.take());
+                    synchronized (output) {
+                        if (stopped) {
+                            return;
+                        }
+                        reply.write(output);
+                    }
+                }
+            } catch (InterruptedException e) {
+                // stopped
+            } catch (IOException e) {
+                // the connection failed; the thread that reads the worker's frames reports it
+                LOG.debug("clientId={}: could not write a content reply", pipesClientId, e);
+            }
+        }
+
+        /**
+         * The next piece, the end, or why the bytes stopped. Blocks while the caller's stream
+         * waits for its bytes; the stream's own limits bound that wait. After its end or a
+         * failure the stream is not read again.
+         */
+        private PipesMessage next(int requestedBytes) {
+            if (last != null) {
+                return last;
+            }
+            if (streamed == null || streamed.getStream() == null) {
+                return PipesMessage.contentError("the request has no streamed bytes");
+            }
+            int max = Math.max(1, Math.min(requestedBytes, maxIpcPayloadBytes));
+            if (buffer.length < max) {
+                buffer = new byte[max];
+            }
+            try {
+                int n = 0;
+                while (n == 0) {
+                    n = streamed.getStream().read(buffer, 0, max);
+                }
+                if (n > 0) {
+                    return PipesMessage.contentChunk(buffer, n);
+                }
+                last = PipesMessage.contentEnd();
+            } catch (IOException | RuntimeException e) {
+                // the caller's source failed, not this connection: the worker fails the parse.
+                // A read that stop() interrupted ends here too, and run() drops its reply.
+                last = PipesMessage.contentError(e.getMessage() == null
+                        ? e.getClass().getName() : e.getMessage());
+            }
+            return last;
+        }
     }
 
     /**

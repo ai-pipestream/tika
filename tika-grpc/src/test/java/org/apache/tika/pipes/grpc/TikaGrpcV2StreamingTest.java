@@ -406,6 +406,33 @@ public class TikaGrpcV2StreamingTest {
     }
 
     @Test
+    void parseBytesStreamAnswersAClientThatWaitsForItsRecords() throws Exception {
+        byte[] bytes = Files.readAllBytes(warc);
+        // writeWarc writes the same records every time, so a WARC of 100 records is as long
+        // as the first 100 records of the big one
+        int firstRecords = 100;
+        int firstBytes =
+                (int) Files.size(writeWarc(tempDir.resolve("first.warc"), firstRecords));
+        Reader<ParseBytesStreamRequest, ParseBytesStreamResponse> reader =
+                new Reader<>(Integer.MAX_VALUE, 0);
+        StreamObserver<ParseBytesStreamRequest> requests =
+                TikaV2ServiceGrpc.newStub(channel).parseBytesStream(reader);
+        requests.onNext(header("waits"));
+        requests.onNext(chunk(ByteString.copyFrom(bytes, 0, firstBytes)));
+        // The client sends the rest once those records are back. The stall limit ends the
+        // call if they do not come.
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (reader.received.size() < firstRecords && reader.done.getCount() > 0) {
+            assertTrue(System.nanoTime() < deadline, "no records and no end of the call");
+            Thread.sleep(10);
+        }
+        requests.onNext(chunk(ByteString.copyFrom(bytes, firstBytes, bytes.length - firstBytes)));
+        requests.onCompleted();
+        reader.await();
+        assertEquals(RECORDS + 1, reader.received.size());
+    }
+
+    @Test
     void parseBytesStreamRefusesBadStreams() throws Exception {
         TikaV2ServiceGrpc.TikaV2ServiceStub stub = TikaV2ServiceGrpc.newStub(channel);
 
