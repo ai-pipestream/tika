@@ -228,6 +228,10 @@ These settings control how parsed results are batched before sending to emitters
 |`maxInlineBytes`
 |`10485760` (10 MB)
 |Largest document carried inline to the fork instead of being written to a file first. A host that already holds the content (tika-server's `/tika`, `/rmeta`, `/meta`, `/detect`, `/unpack`; `PipesForkParser` with a non-file-backed stream) sends anything at or below this size inside the request and touches no disk at all; anything larger is written out once, to tika-server's dedicated input temp directory (the `\_\_tika-server` fetcher's `basePath`) or, for `PipesForkParser`, to the JVM's `java.io.tmpdir`. A stream already backed by a file always keeps its file, whatever the size. Set to `0` to spool every non-empty body (a zero-length body still rides inline, since the test is `size <= maxInlineBytes`). The cost of raising it is heap, not disk: the parent holds the payload and the frame containing a copy of it, and the child holds it again, so budget roughly `2 * maxInlineBytes * concurrent-requests` in the parent. Must leave room for the rest of the request inside `maxIpcPayloadBytes`; values that do not are rejected at config load time.
+
+|`streamedBytesWindowBytes`
+|`8388608` (8 MiB)
+|For a request whose bytes are streamed to the fork rather than sent inline or spooled (tika-grpc's ParseBytesStream, or a `StreamedBytes` in the parse context), how much of the document the fork asks for ahead of the parser. The fork asks in pieces of 256 KiB (or `maxIpcPayloadBytes`, if smaller), so the value is rounded down to whole pieces, and at least one is always asked for. A larger window keeps a fast parser fed; the cost is heap in the fork, up to this much per streamed parse. Nothing is written to disk either way.
 |===
 
 == Emit Strategy

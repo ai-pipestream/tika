@@ -244,7 +244,7 @@ fills up.
 | Hop | Held at most | Who waits |
 |---|---|---|
 | client to tika-grpc, the upload | 4 chunks | the client: tika-grpc asks gRPC for another chunk only when one is taken |
-| tika-grpc to worker | 32 pieces of 256 KiB (8 MiB) | tika-grpc: the worker asks for a piece only when the parser reads |
+| tika-grpc to worker | 32 pieces of 256 KiB (8 MiB, `pipes.streamedBytesWindowBytes`) | tika-grpc: the worker asks for a piece only when the parser reads |
 | worker to service | what the connection takes | `requests.send` in your parser |
 | service to worker | 1 reply | the service, until `map` has returned |
 | worker to tika-grpc | 16 finished documents | the parse |

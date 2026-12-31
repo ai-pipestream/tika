@@ -70,6 +70,12 @@ public class PipesConfig {
      */
     public static final int DEFAULT_MAX_INLINE_BYTES = 10 * 1024 * 1024;
 
+    /**
+     * How much of a streamed request's bytes the worker asks the parent for ahead of the
+     * parse: 32 pieces of 256 KiB. Each streamed parse can hold this much in the worker's heap.
+     */
+    public static final int DEFAULT_STREAMED_BYTES_WINDOW_BYTES = 8 * 1024 * 1024;
+
     /** Past this, worker count becomes a memory decision, and memory is not visible here. */
     public static final int MAX_AUTO_NUM_CLIENTS = 4;
 
@@ -115,6 +121,7 @@ public class PipesConfig {
 
     private int maxIpcPayloadBytes = DEFAULT_MAX_IPC_PAYLOAD_BYTES;
     private int maxInlineBytes = DEFAULT_MAX_INLINE_BYTES;
+    private int streamedBytesWindowBytes = DEFAULT_STREAMED_BYTES_WINDOW_BYTES;
 
     private long socketTimeoutMillis = DEFAULT_SOCKET_TIMEOUT_MILLIS;
     private long startupTimeoutMillis = DEFAULT_STARTUP_TIMEOUT_MILLIS;
@@ -698,6 +705,31 @@ public class PipesConfig {
             throw new IllegalArgumentException("maxInlineBytes must be >= 0, got: " + maxInlineBytes);
         }
         this.maxInlineBytes = maxInlineBytes;
+    }
+
+    /**
+     * @return how much of a streamed request's bytes the worker asks for ahead of the parse;
+     *         see {@link #DEFAULT_STREAMED_BYTES_WINDOW_BYTES}
+     */
+    public int getStreamedBytesWindowBytes() {
+        return streamedBytesWindowBytes;
+    }
+
+    /**
+     * Sets how much of a streamed request's bytes (a ParseBytesStream upload, or another
+     * caller's {@code StreamedBytes}) the worker asks the parent for ahead of the parse. The
+     * worker asks in pieces of 256 KiB, or {@code maxIpcPayloadBytes} if that is smaller, so
+     * this is rounded down to whole pieces, and it is never less than one. A larger window keeps
+     * a fast parser fed; the cost is heap in the worker, up to this much per streamed parse.
+     *
+     * @throws IllegalArgumentException if not positive
+     */
+    public void setStreamedBytesWindowBytes(int streamedBytesWindowBytes) {
+        if (streamedBytesWindowBytes <= 0) {
+            throw new IllegalArgumentException("streamedBytesWindowBytes must be > 0, got: "
+                    + streamedBytesWindowBytes);
+        }
+        this.streamedBytesWindowBytes = streamedBytesWindowBytes;
     }
 
     /**

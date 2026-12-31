@@ -166,6 +166,20 @@ public class TikaPipesConfigTest extends TikaTest {
         }
     }
 
+    @Test
+    void testStreamedBytesWindow() throws Exception {
+        assertEquals(PipesConfig.DEFAULT_STREAMED_BYTES_WINDOW_BYTES,
+                new PipesConfig().getStreamedBytesWindowBytes());
+        String json = """
+                {"pipes": {"streamedBytesWindowBytes": 1048576}}
+                """;
+        PipesConfig config = PipesConfig.load(TikaJsonConfig.load(
+                new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))));
+        assertEquals(1048576, config.getStreamedBytesWindowBytes());
+        assertThrows(IllegalArgumentException.class,
+                () -> new PipesConfig().setStreamedBytesWindowBytes(0));
+    }
+
     /** Lowering only ipc must re-check the untouched inline default (10MB > 90% of 5MB). */
     @Test
     void testLoweringIpcAloneRechecksInlineDefault() throws Exception {

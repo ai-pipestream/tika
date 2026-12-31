@@ -36,6 +36,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -102,6 +103,9 @@ public class PipesClient implements Closeable {
     private int filesProcessed = 0;
     // answers the current request's CONTENT_REQUESTs; null until the worker asks for a piece
     private ContentSender contentSender;
+    // While a ContentSender runs, two threads write to the connection: it, and the thread that
+    // reads the worker's frames (ACKs). Each takes this lock to write a frame whole.
+    private final ReentrantLock writeLock = new ReentrantLock();
 
     // Per-parse timing scratch. A PipesClient serves one parse at a time (the pool hands
     // out an exclusive client), so plain fields are safe and avoid per-parse allocation.
@@ -235,15 +239,24 @@ public class PipesClient implements Closeable {
             return;
         }
         LOG.debug("pipesClientId={}: closing connection", pipesClientId);
-        try {
-            PipesMessage.shutDown().write(tuple.output);
-        } catch (IOException e) {
-            // swallow
+        // A content reply may be part way out, or stuck because the worker stopped reading.
+        // Then the frame is skipped: the closed socket tells the worker instead, and closing it
+        // is what ends a stuck write.
+        if (writeLock.tryLock()) {
+            try {
+                PipesMessage.shutDown().write(tuple.output);
+            } catch (IOException e) {
+                // swallow
+            } finally {
+                writeLock.unlock();
+            }
         }
         List<IOException> exceptions = new ArrayList<>();
+        // The socket first: that fails a content reply stuck in its write, which holds the
+        // output's own lock. Every frame is flushed when it is written, so nothing is lost.
+        tryToClose(tuple.socket, exceptions);
         tryToClose(tuple.input, exceptions);
         tryToClose(tuple.output, exceptions);
-        tryToClose(tuple.socket, exceptions);
     }
 
     private void tryToClose(Closeable closeable, List<IOException> exceptions) {
@@ -303,11 +316,7 @@ public class PipesClient implements Closeable {
 
         try {
             writeTask(t);
-            try {
-                result = waitForServer(t, intermediateResult);
-            } finally {
-                stopContentSender();
-            }
+            result = waitForServer(t, intermediateResult);
             filesProcessed++;
             // Update server manager's file counter for maxFilesProcessedPerProcess tracking
             serverManager.incrementFilesProcessed(pipesConfig.getMaxFilesProcessedPerProcess());
@@ -331,6 +340,10 @@ public class PipesClient implements Closeable {
             serverManager.markServerForRestart(RestartReason.CRASH, connectionGeneration);
             closeConnection();
             return buildFatalResult(t.getId(), t.getEmitKey(), UNSPECIFIED_CRASH, intermediateResult.get());
+        } finally {
+            // After the catches above: when the request failed, the connection is closed first,
+            // which ends a content reply stuck because the worker no longer reads.
+            stopContentSender();
         }
         logTiming(t.getId(), result, System.nanoTime() - callStart);
         return result;
@@ -545,8 +558,11 @@ public class PipesClient implements Closeable {
                         stopContentSender();
                     }
                     long ackStart = System.nanoTime();
-                    synchronized (tuple.output) {
+                    writeLock.lock();
+                    try {
                         PipesMessage.ack().write(tuple.output);
+                    } finally {
+                        writeLock.unlock();
                     }
                     tAckNanos += System.nanoTime() - ackStart;
                 }
@@ -681,8 +697,8 @@ public class PipesClient implements Closeable {
      * Answers one request's CONTENT_REQUESTs from the tuple's {@link StreamedBytes}, in the
      * order they came, on a thread of its own. The thread that reads the worker's frames hands
      * each request over and reads on, so results and ACKs do not wait for the caller's stream
-     * to have bytes. The wait for bytes holds no lock; each reply is written whole under the
-     * output's lock.
+     * to have bytes. The wait for bytes holds no lock; each reply is written whole under
+     * {@link #writeLock}.
      */
     private final class ContentSender implements Runnable {
         private final StreamedBytes streamed;
@@ -710,10 +726,14 @@ public class PipesClient implements Closeable {
 
         /** Once this returns, nothing more is written and the caller's stream is not read. */
         void stop() {
-            // under the lock, so the interrupt never lands in the middle of a frame
-            synchronized (output) {
+            // under the lock, so the interrupt never lands in the middle of a frame. A reply
+            // stuck in its write holds the lock until the worker reads or the socket closes.
+            writeLock.lock();
+            try {
                 stopped = true;
                 thread.interrupt();
+            } finally {
+                writeLock.unlock();
             }
             // an interrupt of the caller must not leave the sender reading the stream
             boolean interrupted = false;
@@ -734,11 +754,14 @@ public class PipesClient implements Closeable {
             try {
                 while (true) {
                     PipesMessage reply = next(requests.take());
-                    synchronized (output) {
+                    writeLock.lock();
+                    try {
                         if (stopped) {
                             return;
                         }
                         reply.write(output);
+                    } finally {
+                        writeLock.unlock();
                     }
                 }
             } catch (InterruptedException e) {
