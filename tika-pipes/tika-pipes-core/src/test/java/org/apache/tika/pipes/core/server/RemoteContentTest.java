@@ -65,6 +65,19 @@ class RemoteContentTest {
         assertEquals(0, toParent.size());
     }
 
+    /** The loop that asks takes a millisecond or two per turn, so a turn has to ask for enough. */
+    @Test
+    void oneTurnAsksForMegabytesEvenInSmallPieces() throws Exception {
+        ByteArrayOutputStream toParent = new ByteArrayOutputStream();
+        ServerProtocolIO io = io(frames(), toParent);
+        io.startContent(null);
+
+        io.pumpContent();
+
+        int smallPiece = 64 * 1024;
+        assertTrue(read(toParent).size() * smallPiece >= 2 * 1024 * 1024);
+    }
+
     @Test
     void aFailedSourceFailsTheReadWithItsReason() throws Exception {
         ServerProtocolIO io = io(frames(

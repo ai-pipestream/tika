@@ -147,7 +147,7 @@
   <path class="still" d="M482 108 H503"/>
   <path class="still-head" d="M510 108 l-9 -5 v10 z"/>
   <g class="live" style="animation-delay: -10.50s"><path class="lane in flow" d="M482 108 H503"/><path class="in" d="M510 108 l-9 -5 v10 z"/></g>
-  <text x="440" y="78" class="s" text-anchor="middle">4 pieces of 256 KiB</text>
+  <text x="440" y="78" class="s" text-anchor="middle">32 pieces of 256 KiB</text>
   <text x="440" y="93" class="s" text-anchor="middle">when the worker asks</text>
   <rect class="tray" x="147" y="95" width="76" height="26" rx="5"/>
   <rect class="slot in" x="205" y="99" width="14" height="18" rx="1.5" style="animation-delay: -10.36s"/>
