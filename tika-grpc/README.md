@@ -149,6 +149,10 @@ nothing for `streamStallTimeoutMillis` (60 s by default; keep it below the pipes
 client that sends nothing for as long. See
 [docs/parse-bytes.md](docs/parse-bytes.md#streaming-embedded-documents).
 
+[docs/grpc-parser-architecture.md](docs/grpc-parser-architecture.md) follows a document
+through a parser that lives in its own gRPC service, with diagrams of the call, the
+flow control between the hops and the path that never touches the disk.
+
 ### Fetching from the web without a temporary file
 
 Tika's `http-fetcher` writes every response to a temporary file before the parse.

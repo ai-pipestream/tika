@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 416" width="960" height="416" role="img" aria-labelledby="t d">
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.  See the NOTICE file distributed with
+  this work for additional information regarding copyright ownership.
+  The ASF licenses this file to You under the Apache License, Version 2.0
+  (the "License"); you may not use this file except in compliance with
+  the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+  <title id="t">Unary and streaming parses of the same archive</title>
+  <desc id="d">With a unary call the client has nothing until the parse is done, and memory grows with the file. With a streaming call each record reaches the client as soon as it is parsed, and only a few records are held at any time.</desc>
+  <style>
+    svg {
+      --bg: #f6f8fa; --panel: #ffffff; --line: #d0d7de; --text: #1f2328; --muted: #59636e;
+      --in: #0969da; --in-soft: #ddf4ff; --out: #1a7f37; --out-soft: #dafbe1;
+      --yours: #8250df; --yours-soft: #fbefff; --warn: #9a6700; --warn-soft: #fff8c5;
+      --bad: #cf222e; --bad-soft: #ffebe9;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0d1117; --panel: #161b22; --line: #3d444d; --text: #f0f6fc; --muted: #9198a1;
+        --in: #4493f8; --in-soft: #10233e; --out: #3fb950; --out-soft: #12261e;
+        --yours: #ab7df8; --yours-soft: #231a3a; --warn: #d29922; --warn-soft: #2e2511;
+        --bad: #f85149; --bad-soft: #2d1314;
+      }
+    }
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      font-size: 13px; fill: var(--text);
+    }
+    .h { font-size: 15px; font-weight: 600; }
+    .s { font-size: 12px; fill: var(--muted); }
+    .m { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; }
+    .bg { fill: var(--bg); stroke: var(--line); }
+    .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+    .group { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .yours { fill: var(--yours-soft); stroke: var(--yours); stroke-width: 1.5; }
+    .yours-text { fill: var(--yours); }
+    .in { fill: var(--in); }
+    .out { fill: var(--out); }
+    .lane { fill: none; stroke-width: 2; stroke-linecap: round; }
+    .lane.in { stroke: var(--in); }
+    .lane.out { stroke: var(--out); }
+    .flow { stroke-dasharray: 2 9; animation: dash 0.9s linear infinite; }
+    @keyframes dash { to { stroke-dashoffset: -11; } }
+    .pk { opacity: 0; animation: go var(--t, 2.4s) linear infinite; }
+    @keyframes go {
+      0% { transform: translateX(0); opacity: 0; }
+      12%, 88% { opacity: 1; }
+      100% { transform: translateX(var(--dx)); opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; }
+    }
+
+    .axis { stroke: var(--line); stroke-width: 1.5; }
+    .tick { stroke: var(--muted); stroke-width: 1.5; }
+    .mem-bg { fill: var(--bg); stroke: var(--line); }
+    .mem { transform-box: fill-box; transform-origin: left center; }
+    .mem-unary { fill: var(--bad); transform: scaleX(1); animation: grow 10s linear infinite; }
+    .mem-stream { fill: var(--out); transform: scaleX(0.07); animation: steady 10s ease-in-out infinite; }
+    .head { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 3; opacity: 0; animation: head 10s linear infinite; }
+    .big { animation: big 10s linear infinite; }
+    .rec { animation-duration: 10s; animation-timing-function: linear; animation-iteration-count: infinite; }
+    @keyframes head {
+      0% { transform: translateX(0); opacity: 0.7; }
+      88%, 96% { transform: translateX(492px); opacity: 0.7; }
+      99%, 100% { transform: translateX(492px); opacity: 0; }
+    }
+    @keyframes grow { 0% { transform: scaleX(0.01); } 88%, 96% { transform: scaleX(1); opacity: 1; } 99%, 100% { transform: scaleX(1); opacity: 0; } }
+    @keyframes steady { 0%, 100% { transform: scaleX(0.05); } 25% { transform: scaleX(0.08); } 50% { transform: scaleX(0.06); } 75% { transform: scaleX(0.09); } }
+    @keyframes big { 0%, 86% { opacity: 0; } 88%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-0 { 0%, 4.7% { opacity: 0; } 6.2%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-1 { 0%, 10.4% { opacity: 0; } 11.9%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-2 { 0%, 16.2% { opacity: 0; } 17.7%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-3 { 0%, 22.0% { opacity: 0; } 23.5%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-4 { 0%, 27.7% { opacity: 0; } 29.2%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-5 { 0%, 33.5% { opacity: 0; } 35.0%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-6 { 0%, 39.3% { opacity: 0; } 40.8%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-7 { 0%, 45.1% { opacity: 0; } 46.6%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-8 { 0%, 50.8% { opacity: 0; } 52.3%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-9 { 0%, 56.6% { opacity: 0; } 58.1%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-10 { 0%, 62.4% { opacity: 0; } 63.9%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-11 { 0%, 68.2% { opacity: 0; } 69.7%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-12 { 0%, 73.9% { opacity: 0; } 75.4%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-13 { 0%, 79.7% { opacity: 0; } 81.2%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+    @keyframes rec-14 { 0%, 85.5% { opacity: 0; } 87.0%, 96% { opacity: 1; } 99%, 100% { opacity: 0; } }
+  </style>
+  <rect class="bg" x="0.5" y="0.5" width="959" height="415" rx="12"/>
+  <rect class="box" x="20" y="20" width="920" height="178" rx="10"/>
+  <text x="40" y="54" class="h">Unary</text>
+  <text x="40" y="168" class="m">ParseBytes</text>
+  <text x="40" y="184" class="m">FetchAndParse</text>
+  <text x="254" y="98" class="s" text-anchor="end">the client has</text>
+  <text x="254" y="146" class="s" text-anchor="end">held in memory</text>
+  <path class="axis" d="M268 106 H760"/>
+  <rect class="mem-bg" x="268" y="130" width="492" height="22" rx="4"/>
+  <rect class="mem mem-unary" x="268" y="130" width="492" height="22" rx="4"/>
+  <path class="tick" d="M268 162 v6 M760 162 v6"/>
+  <text x="268" y="184" class="s">request sent</text>
+  <text x="760" y="184" class="s" text-anchor="end">parse done</text>
+  <path class="head" d="M268 70 V158"/>
+  <rect class="out big" x="738" y="66" width="22" height="40" rx="3"/>
+  <text x="778" y="90">nothing until the end,</text>
+  <text x="778" y="108">then one big reply</text>
+  <text x="778" y="146">grows with the file</text>
+  <rect class="box" x="20" y="218" width="920" height="178" rx="10"/>
+  <text x="40" y="252" class="h">Streaming</text>
+  <text x="40" y="366" class="m">ParseBytesStream</text>
+  <text x="40" y="382" class="m">FetchAndParseStream</text>
+  <text x="254" y="296" class="s" text-anchor="end">the client has</text>
+  <text x="254" y="344" class="s" text-anchor="end">held in memory</text>
+  <path class="axis" d="M268 304 H760"/>
+  <rect class="mem-bg" x="268" y="328" width="492" height="22" rx="4"/>
+  <rect class="mem mem-stream" x="268" y="328" width="492" height="22" rx="4"/>
+  <path class="tick" d="M268 360 v6 M760 360 v6"/>
+  <text x="268" y="382" class="s">request sent</text>
+  <text x="760" y="382" class="s" text-anchor="end">parse done</text>
+  <path class="head" d="M268 268 V356"/>
+  <rect class="out rec" x="282" y="286" width="12" height="18" rx="2" style="animation-name: rec-0"/>
+  <rect class="out rec" x="314" y="286" width="12" height="18" rx="2" style="animation-name: rec-1"/>
+  <rect class="out rec" x="347" y="286" width="12" height="18" rx="2" style="animation-name: rec-2"/>
+  <rect class="out rec" x="379" y="286" width="12" height="18" rx="2" style="animation-name: rec-3"/>
+  <rect class="out rec" x="411" y="286" width="12" height="18" rx="2" style="animation-name: rec-4"/>
+  <rect class="out rec" x="443" y="286" width="12" height="18" rx="2" style="animation-name: rec-5"/>
+  <rect class="out rec" x="476" y="286" width="12" height="18" rx="2" style="animation-name: rec-6"/>
+  <rect class="out rec" x="508" y="286" width="12" height="18" rx="2" style="animation-name: rec-7"/>
+  <rect class="out rec" x="540" y="286" width="12" height="18" rx="2" style="animation-name: rec-8"/>
+  <rect class="out rec" x="573" y="286" width="12" height="18" rx="2" style="animation-name: rec-9"/>
+  <rect class="out rec" x="605" y="286" width="12" height="18" rx="2" style="animation-name: rec-10"/>
+  <rect class="out rec" x="637" y="286" width="12" height="18" rx="2" style="animation-name: rec-11"/>
+  <rect class="out rec" x="669" y="286" width="12" height="18" rx="2" style="animation-name: rec-12"/>
+  <rect class="out rec" x="702" y="286" width="12" height="18" rx="2" style="animation-name: rec-13"/>
+  <rect class="out rec" x="734" y="286" width="12" height="18" rx="2" style="animation-name: rec-14"/>
+  <text x="778" y="288">each record as soon</text>
+  <text x="778" y="306">as it is parsed</text>
+  <text x="778" y="344">a few records at a time</text>
+</svg>

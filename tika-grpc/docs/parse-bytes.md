@@ -79,7 +79,7 @@ cannot see or replace it. Since TIKA-5001 step 1 that fetcher comes from the con
 file and never enters the config store. The file is deleted when the parse ends.
 
 ParseBytesStream does not use a file. The worker reads the upload through the pipes
-connection, asking the server for up to four pieces of 256 KiB at a time, and the
+connection, asking the server for up to 32 pieces of 256 KiB at a time, and the
 server answers each from the chunks the client has sent. Each piece that arrives counts
 as progress for the pipes timeouts. This works in both pipes server modes. Tika's own
 digesters, when configured, still read the whole stream before the parse and may spill
@@ -102,7 +102,7 @@ The 256 MiB default is there because web-crawl WARCs of 100 MB and more are norm
 A request keeps its place under `parseBytesMaxConcurrent` until its reply is sent,
 so hashing and fallback detection are bounded too. With the defaults, up to 8 requests
 of 256 MiB can be held at once, in heap and in the spool directory; a ParseBytesStream
-call holds about a megabyte whatever its size. The server warns
+call holds at most four chunks in the server whatever its size. The server warns
 at startup when the heap is below that product or three times the inbound limit, or
 when the spool directory has less free space. On a small host, lower the concurrency
 or the content limit.

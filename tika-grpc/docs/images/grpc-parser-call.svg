@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" role="img" aria-labelledby="t d">
+<!--
+  Licensed to the Apache Software Foundation (ASF) under one or more
+  contributor license agreements.  See the NOTICE file distributed with
+  this work for additional information regarding copyright ownership.
+  The ASF licenses this file to You under the Apache License, Version 2.0
+  (the "License"); you may not use this file except in compliance with
+  the License.  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+  <title id="t">One document through a streaming gRPC parser</title>
+  <desc id="d">The send method streams the document to the service in chunks on its own thread. Replies come back one at a time. The map method turns each reply into metadata, text and embedded documents, Tika parses each embedded document before map returns, and only then asks the service for the next reply.</desc>
+  <style>
+    svg {
+      --bg: #f6f8fa; --panel: #ffffff; --line: #d0d7de; --text: #1f2328; --muted: #59636e;
+      --in: #0969da; --in-soft: #ddf4ff; --out: #1a7f37; --out-soft: #dafbe1;
+      --yours: #8250df; --yours-soft: #fbefff; --warn: #9a6700; --warn-soft: #fff8c5;
+      --bad: #cf222e; --bad-soft: #ffebe9;
+    }
+    @media (prefers-color-scheme: dark) {
+      svg {
+        --bg: #0d1117; --panel: #161b22; --line: #3d444d; --text: #f0f6fc; --muted: #9198a1;
+        --in: #4493f8; --in-soft: #10233e; --out: #3fb950; --out-soft: #12261e;
+        --yours: #ab7df8; --yours-soft: #231a3a; --warn: #d29922; --warn-soft: #2e2511;
+        --bad: #f85149; --bad-soft: #2d1314;
+      }
+    }
+    text {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+      font-size: 13px; fill: var(--text);
+    }
+    .h { font-size: 15px; font-weight: 600; }
+    .s { font-size: 12px; fill: var(--muted); }
+    .m { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; }
+    .bg { fill: var(--bg); stroke: var(--line); }
+    .box { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+    .group { fill: none; stroke: var(--line); stroke-width: 1.5; stroke-dasharray: 5 4; }
+    .yours { fill: var(--yours-soft); stroke: var(--yours); stroke-width: 1.5; }
+    .yours-text { fill: var(--yours); }
+    .in { fill: var(--in); }
+    .out { fill: var(--out); }
+    .lane { fill: none; stroke-width: 2; stroke-linecap: round; }
+    .lane.in { stroke: var(--in); }
+    .lane.out { stroke: var(--out); }
+    .flow { stroke-dasharray: 2 9; animation: dash 0.9s linear infinite; }
+    @keyframes dash { to { stroke-dashoffset: -11; } }
+    .pk { opacity: 0; animation: go var(--t, 2.4s) linear infinite; }
+    @keyframes go {
+      0% { transform: translateX(0); opacity: 0; }
+      12%, 88% { opacity: 1; }
+      100% { transform: translateX(var(--dx)); opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      * { animation: none !important; }
+    }
+
+    .num { fill: var(--text); }
+    .num-t { fill: var(--panel); font-size: 11px; font-weight: 600; }
+    .hl { fill: none; stroke: var(--out); stroke-width: 3; opacity: 0; }
+    .hl-map { animation: hl-map 8s linear infinite; }
+    .hl-parse { animation: hl-parse 8s linear infinite; }
+    .bar-bg { fill: var(--line); }
+    .bar { fill: var(--out); transform-box: fill-box; transform-origin: left center; transform: scaleX(0); animation: bar 8s linear infinite; }
+    .reply { opacity: 0; animation: reply 8s linear infinite; }
+    .ask { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 4 4; }
+    .ask-head { fill: var(--muted); }
+    .pulse { fill: var(--text); opacity: 0; animation: pulse 8s linear infinite; }
+    @keyframes reply {
+      0% { transform: translateX(0); opacity: 0; }
+      3% { opacity: 1; }
+      20% { transform: translateX(-282px); opacity: 1; }
+      23%, 100% { transform: translateX(-282px); opacity: 0; }
+    }
+    @keyframes hl-map { 0%, 20% { opacity: 0; } 23%, 66% { opacity: 1; } 69%, 100% { opacity: 0; } }
+    @keyframes hl-parse { 0%, 32% { opacity: 0; } 35%, 63% { opacity: 1; } 66%, 100% { opacity: 0; } }
+    @keyframes bar { 0%, 35% { transform: scaleX(0); } 63%, 66% { transform: scaleX(1); } 67%, 100% { transform: scaleX(0); } }
+    @keyframes pulse {
+      0%, 68% { transform: translateX(0); opacity: 0; }
+      71% { opacity: 1; }
+      88% { transform: translateX(296px); opacity: 1; }
+      91%, 100% { transform: translateX(296px); opacity: 0; }
+    }
+  </style>
+  <rect class="bg" x="0.5" y="0.5" width="959" height="359" rx="12"/>
+  <rect class="group" x="20" y="40" width="470" height="300" rx="12"/>
+  <text x="36" y="64" class="s">forked worker JVM</text>
+  <rect class="yours" x="36" y="80" width="438" height="76" rx="10"/>
+  <circle class="num" cx="58" cy="106" r="9"/><text class="num-t" x="58" y="110" text-anchor="middle">1</text>
+  <text x="78" y="111" class="m">send(stream, metadata, requests)</text>
+  <text x="78" y="134" class="s">its own thread: a config message, then the bytes in chunks</text>
+  <rect class="yours" x="262" y="196" width="212" height="84" rx="10"/>
+  <rect class="hl hl-map" x="262" y="196" width="212" height="84" rx="10"/>
+  <circle class="num" cx="284" cy="222" r="9"/><text class="num-t" x="284" y="226" text-anchor="middle">2</text>
+  <text x="304" y="227" class="m">map(reply, out)</text>
+  <text x="284" y="250" class="s">into metadata, text and</text>
+  <text x="284" y="266" class="s">embedded documents</text>
+  <rect class="box" x="36" y="196" width="196" height="84" rx="10"/>
+  <rect class="hl hl-parse" x="36" y="196" width="196" height="84" rx="10"/>
+  <circle class="num" cx="58" cy="222" r="9"/><text class="num-t" x="58" y="226" text-anchor="middle">3</text>
+  <text x="78" y="227" class="h">Tika parses it</text>
+  <text x="58" y="250" class="s">HTML, PDF, image, ...</text>
+  <rect class="bar-bg" x="58" y="262" width="152" height="5" rx="2.5"/>
+  <rect class="bar" x="58" y="262" width="152" height="5" rx="2.5"/>
+  <path class="lane out" d="M262 238 H241"/>
+  <path class="out" d="M233 238 l9 -5 v10 z"/>
+  <text x="247" y="304" class="m" text-anchor="middle">out.embedded(metadata, bytes)</text>
+  <text x="247" y="322" class="s" text-anchor="middle">parsed before map returns</text>
+  <rect class="yours" x="790" y="80" width="150" height="200" rx="10"/>
+  <text x="865" y="110" class="h yours-text" text-anchor="middle">your service</text>
+  <text x="865" y="132" class="s" text-anchor="middle">reads the chunks,</text>
+  <text x="865" y="148" class="s" text-anchor="middle">answers as it goes</text>
+  <text x="865" y="262" class="s" text-anchor="middle">any language</text>
+  <path class="lane in flow" d="M474 118 H783"/>
+  <path class="in" d="M790 118 l-9 -5 v10 z"/>
+  <rect class="pk in" x="474" y="114" width="12" height="8" rx="2" style="--dx: 294px; --t: 3.2s; animation-delay: -0s"/>
+  <rect class="pk in" x="474" y="114" width="12" height="8" rx="2" style="--dx: 294px; --t: 3.2s; animation-delay: -0.8s"/>
+  <rect class="pk in" x="474" y="114" width="12" height="8" rx="2" style="--dx: 294px; --t: 3.2s; animation-delay: -1.6s"/>
+  <rect class="pk in" x="474" y="114" width="12" height="8" rx="2" style="--dx: 294px; --t: 3.2s; animation-delay: -2.4s"/>
+  <text x="632" y="100" class="s" text-anchor="middle">requests: config, chunk, chunk, ...</text>
+  <text x="632" y="142" class="s" text-anchor="middle">send waits while the connection is full</text>
+  <path class="lane out" d="M790 226 H481"/>
+  <path class="out" d="M474 226 l9 -5 v10 z"/>
+  <rect class="out reply" x="772" y="221" width="16" height="10" rx="2"/>
+  <text x="632" y="208" class="s" text-anchor="middle">replies, one at a time</text>
+  <path class="ask" d="M474 262 H783"/>
+  <path class="ask-head" d="M790 262 l-9 -5 v10 z"/>
+  <circle class="pulse" cx="480" cy="262" r="5"/>
+  <circle class="num" cx="500" cy="286" r="9"/><text class="num-t" x="500" y="290" text-anchor="middle">4</text>
+  <text x="518" y="291" class="s">request(1): the next reply, after map returns</text>
+</svg>

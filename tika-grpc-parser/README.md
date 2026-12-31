@@ -26,6 +26,8 @@ dropped into the `tika.extras.dir` directory, it is picked up like any other par
 Tika runs the call: unary or streaming in either direction, flow control in both
 directions, a per-document deadline, and cancellation when the parse ends early.
 
+How the parts fit together, with diagrams, is in
+[tika-grpc/docs/grpc-parser-architecture.md](../tika-grpc/docs/grpc-parser-architecture.md).
 The tutorial is `docs/modules/ROOT/pages/using-tika/grpc/grpc-parsers.adoc`, with
 `tika-grpc-parser-fastwarc` as the worked example. The tests use a toy
 `SectionService` with a unary and a bidi method.

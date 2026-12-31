@@ -31,14 +31,14 @@ import org.apache.tika.pipes.core.protocol.PipesMessageType;
  * A request's bytes in the worker when the parent streams them. The parse reads this
  * stream; the connection's loop thread asks the parent for the next pieces and hands the
  * replies in, so only that thread ever touches the socket. At most {@link #WINDOW} pieces
- * are asked for or waiting at once: the worker holds about a megabyte of the document
- * however big it is, and nothing goes to disk.
+ * are asked for or waiting at once: the worker holds at most 8 MiB of the document
+ * here however big it is, and nothing goes to disk.
  */
 final class RemoteContent extends InputStream {
 
     static final int CHUNK_BYTES = 256 * 1024;
 
-    static final int WINDOW = 4;
+    static final int WINDOW = 32;
 
     private static final Object END = new Object();
 
