@@ -144,6 +144,10 @@ class PipesWorker implements Callable<PipesResult> {
             return doCall();
         } finally {
             wallNanos = System.nanoTime() - wallStart;
+            EmbeddedStream embeddedStream = parseContext.get(EmbeddedStream.class);
+            if (embeddedStream != null) {
+                embeddedStream.end();
+            }
         }
     }
 

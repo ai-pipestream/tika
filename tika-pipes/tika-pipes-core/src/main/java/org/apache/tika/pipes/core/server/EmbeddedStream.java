@@ -44,7 +44,11 @@ final class EmbeddedStream {
 
     static final int CAPACITY = 16;
 
+    // wakes a reader that is waiting when the parse ends
+    private static final Metadata END = new Metadata();
+
     private final ArrayBlockingQueue<Metadata> queue = new ArrayBlockingQueue<>(CAPACITY);
+    private volatile boolean ended;
     private final ParseContext parseContext;
     private final UnaryOperator<Metadata> prepare;
 
@@ -67,12 +71,23 @@ final class EmbeddedStream {
         ParseTimeout.checkpoint(parseContext);
     }
 
+    /** No document follows: a wait for the next one ends now, and later ones do not start. */
+    void end() {
+        // set first: a full queue refuses the marker, and its reader may be about to wait again
+        ended = true;
+        queue.offer(END);
+    }
+
     Metadata poll() {
-        return queue.poll();
+        return unlessEnd(queue.poll());
     }
 
     Metadata poll(long timeout, TimeUnit unit) throws InterruptedException {
-        return queue.poll(timeout, unit);
+        return unlessEnd(queue.poll(ended ? 0 : timeout, unit));
+    }
+
+    private static Metadata unlessEnd(Metadata next) {
+        return next == END ? null : next;
     }
 
     /**

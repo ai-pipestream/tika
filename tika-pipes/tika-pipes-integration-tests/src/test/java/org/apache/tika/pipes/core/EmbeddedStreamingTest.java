@@ -19,6 +19,7 @@ package org.apache.tika.pipes.core;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -26,6 +27,8 @@ import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import org.apache.tika.config.loader.TikaJsonConfig;
 import org.apache.tika.metadata.Metadata;
@@ -148,6 +151,37 @@ public class EmbeddedStreamingTest {
             assertEquals(2, streamed.size());
             assertTrue((end - firstAt[0]) / 1_000_000L >= 1500,
                     "the first document should arrive before the pause");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {PluginsTestHelper.DEFAULT_TEMPLATE_NAME,
+            "tika-config-shared-server.json"})
+    public void aParseThatFailsAtItsEndHandsOnEveryDocumentFirst(String template,
+            @TempDir Path tmp) throws Exception {
+        // more than the worker's queue holds
+        List<String> names = new ArrayList<>();
+        StringBuilder mock =
+                new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?><mock>");
+        for (int i = 0; i < 40; i++) {
+            names.add("/" + i + ".xml");
+            mock.append("<embedded filename=\"").append(i)
+                    .append(".xml\" content-type=\"application/mock+xml\">")
+                    .append("&lt;mock&gt;&lt;/mock&gt;</embedded>");
+        }
+        mock.append("<throw class=\"java.lang.IllegalStateException\">at the end</throw></mock>");
+        String doc = "mock-embedded-then-throw.xml";
+        Files.writeString(Files.createDirectories(tmp.resolve("input")).resolve(doc), mock);
+        Path config = PluginsTestHelper.getFileSystemFetcherConfig(template,
+                tmp, tmp.resolve("input"), tmp.resolve("output"), false);
+
+        try (PipesClient client =
+                new PipesClient(PipesConfig.load(TikaJsonConfig.load(config)), config)) {
+            List<Metadata> streamed = new ArrayList<>();
+            PipesResult result = client.process(tuple(doc, streamed::add));
+
+            assertEquals(PipesResult.RESULT_STATUS.PARSE_SUCCESS_WITH_EXCEPTION, result.status());
+            assertEquals(names, paths(streamed));
         }
     }
 
