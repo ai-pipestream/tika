@@ -33,6 +33,7 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import org.apache.tika.pipes.core.PipesConfig;
 import org.apache.tika.pipes.core.protocol.PipesMessage;
 import org.apache.tika.pipes.core.protocol.PipesMessageType;
 
@@ -53,7 +54,8 @@ class RemoteContentTest {
         // every answer is already here, the end too, so there is nothing left to pump
         assertFalse(io.pumpContent());
         List<PipesMessage> asked = read(toParent);
-        assertEquals(RemoteContent.WINDOW, asked.size());
+        assertEquals(PipesConfig.DEFAULT_STREAMED_BYTES_WINDOW_BYTES / RemoteContent.CHUNK_BYTES,
+                asked.size());
         for (PipesMessage m : asked) {
             assertEquals(PipesMessageType.CONTENT_REQUEST, m.type());
             assertEquals(RemoteContent.CHUNK_BYTES, m.requestedBytes());
@@ -76,6 +78,26 @@ class RemoteContentTest {
 
         int smallPiece = 64 * 1024;
         assertTrue(read(toParent).size() * smallPiece >= 2 * 1024 * 1024);
+    }
+
+    /** The window is set in bytes and asked for in whole pieces, at least one. */
+    @Test
+    void theWindowSettingSetsHowManyPiecesAreAskedFor() throws Exception {
+        int[][] bytesAndPieces = {
+                {1024 * 1024, 4},
+                {1024 * 1024 + RemoteContent.CHUNK_BYTES / 2, 4},
+                {1, 1},
+                {64 * 1024 * 1024, 256}};
+        for (int[] c : bytesAndPieces) {
+            ByteArrayOutputStream toParent = new ByteArrayOutputStream();
+            ServerProtocolIO io = io(frames(), toParent);
+            io.setStreamedBytesWindowBytes(c[0]);
+            io.startContent(null);
+
+            io.pumpContent();
+
+            assertEquals(c[1], read(toParent).size(), c[0] + " bytes");
+        }
     }
 
     @Test

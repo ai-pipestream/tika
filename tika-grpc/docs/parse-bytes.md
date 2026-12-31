@@ -79,8 +79,9 @@ cannot see or replace it. Since TIKA-5001 step 1 that fetcher comes from the con
 file and never enters the config store. The file is deleted when the parse ends.
 
 ParseBytesStream does not use a file. The worker reads the upload through the pipes
-connection, asking the server for up to 32 pieces of 256 KiB at a time, and the
-server answers each from the chunks the client has sent. Each piece that arrives counts
+connection, asking the server for up to 32 pieces of 256 KiB at a time (8 MiB, set with
+`pipes.streamedBytesWindowBytes`), and the server answers each from the chunks the client
+has sent. Each piece that arrives counts
 as progress for the pipes timeouts. This works in both pipes server modes. Tika's own
 digesters, when configured, still read the whole stream before the parse and may spill
 it to a temporary file; the default gRPC config sets none.

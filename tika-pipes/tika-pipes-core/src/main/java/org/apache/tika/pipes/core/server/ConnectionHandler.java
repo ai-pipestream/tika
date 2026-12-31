@@ -118,6 +118,7 @@ public class ConnectionHandler implements Runnable, Closeable {
         this.heartbeatIntervalMillis = pipesConfig.getHeartbeatIntervalMillis();
         this.protocolIO = new ServerProtocolIO(input, output, pipesConfig.getMaxIpcPayloadBytes(),
                 resources.getExceptionReporting());
+        protocolIO.setStreamedBytesWindowBytes(pipesConfig.getStreamedBytesWindowBytes());
     }
 
     @Override

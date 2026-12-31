@@ -47,8 +47,10 @@ public enum PipesMessageType {
     EMBEDDED_RESULT(0x0D, false, -1),
     /**
      * Worker to parent, when the request's bytes are streamed: send the next piece, at most
-     * the 4-byte length in the payload. Each one gets exactly one CONTENT_CHUNK, CONTENT_END
-     * or CONTENT_ERROR back, in order. The worker asks only for what it has room for.
+     * the 4-byte length in the payload. The parent answers each with one CONTENT_CHUNK,
+     * CONTENT_END or CONTENT_ERROR, in order, until the ACK that ends the request: pieces still
+     * asked for then get no answer. An answer may come before or after the ACK of an
+     * INTERMEDIATE_RESULT. The worker asks only for what it has room for.
      */
     CONTENT_REQUEST(0x0E, false, -1),
     /** Parent to worker: the next piece of the request's bytes, at least one byte. */

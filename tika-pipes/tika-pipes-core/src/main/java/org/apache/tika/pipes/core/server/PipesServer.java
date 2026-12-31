@@ -293,6 +293,7 @@ public class PipesServer implements AutoCloseable {
         emitStrategy = pipesConfig.getEmitStrategy().getType();
         this.protocolIO = new ServerProtocolIO(input, output, pipesConfig.getMaxIpcPayloadBytes(),
                 ExceptionReporting.get(configContext));
+        protocolIO.setStreamedBytesWindowBytes(pipesConfig.getStreamedBytesWindowBytes());
     }
 
 

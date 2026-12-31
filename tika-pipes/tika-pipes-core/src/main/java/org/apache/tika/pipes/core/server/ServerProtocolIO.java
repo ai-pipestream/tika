@@ -46,6 +46,7 @@ import org.apache.tika.parser.ParseContext;
 import org.apache.tika.parser.pages.PagesConfig;
 import org.apache.tika.pipes.api.ParseMode;
 import org.apache.tika.pipes.api.PipesResult;
+import org.apache.tika.pipes.core.PipesConfig;
 import org.apache.tika.pipes.core.emitter.EmitDataImpl;
 import org.apache.tika.pipes.core.extractor.UnpackConfig;
 import org.apache.tika.pipes.core.protocol.PipesMessage;
@@ -103,6 +104,7 @@ public class ServerProtocolIO {
     private final ExceptionReporting exceptionReporting;
     // the current request's streamed bytes, if it has any
     private volatile RemoteContent content;
+    private int streamedBytesWindowBytes = PipesConfig.DEFAULT_STREAMED_BYTES_WINDOW_BYTES;
 
     /**
      * @deprecated since 4.1, use the overload taking an {@link ExceptionReporting}
@@ -403,15 +405,21 @@ public class ServerProtocolIO {
      * what the parse reads; {@link #pumpContent()} fills it.
      */
     RemoteContent startContent(ParseTimeout parseTimeout) {
-        content = new RemoteContent(parseTimeout,
-                Math.min(RemoteContent.CHUNK_BYTES, maxIpcPayloadBytes));
+        int chunkBytes = Math.min(RemoteContent.CHUNK_BYTES, maxIpcPayloadBytes);
+        content = new RemoteContent(parseTimeout, chunkBytes,
+                Math.max(1, streamedBytesWindowBytes / chunkBytes));
         return content;
+    }
+
+    /** See {@link PipesConfig#setStreamedBytesWindowBytes(int)}. */
+    void setStreamedBytesWindowBytes(int streamedBytesWindowBytes) {
+        this.streamedBytesWindowBytes = streamedBytesWindowBytes;
     }
 
     /**
      * Ends what {@link #startContent} started. A parse still reading gets an error. Answers
-     * to pieces already asked for arrive before the ACK of the next frame that needs one,
-     * and {@link #awaitAck()} skips them.
+     * to pieces already asked for, if the parent sends them, arrive before the ACK of the next
+     * frame that needs one, and {@link #awaitAck()} skips them.
      */
     void endContent() {
         RemoteContent c = content;

@@ -30,21 +30,21 @@ import org.apache.tika.pipes.core.protocol.PipesMessageType;
 /**
  * A request's bytes in the worker when the parent streams them. The parse reads this
  * stream; the connection's loop thread asks the parent for the next pieces and hands the
- * replies in, so only that thread ever touches the socket. At most {@link #WINDOW} pieces
- * are asked for or waiting at once: the worker holds at most 8 MiB of the document
- * here however big it is, and nothing goes to disk.
+ * replies in, so only that thread ever touches the socket. At most a window of pieces
+ * ({@code pipes.streamedBytesWindowBytes}, 8 MiB by default) is asked for or waiting at
+ * once: that is all of the document the worker holds here, however big it is, and nothing
+ * goes to disk.
  */
 final class RemoteContent extends InputStream {
 
     static final int CHUNK_BYTES = 256 * 1024;
-
-    static final int WINDOW = 32;
 
     private static final Object END = new Object();
 
     private final BlockingQueue<Object> arrived = new LinkedBlockingQueue<>();
     private final ParseTimeout parseTimeout;
     private final int chunkBytes;
+    private final int window;
 
     // the loop thread's
     private int asked;
@@ -60,10 +60,12 @@ final class RemoteContent extends InputStream {
     /**
      * @param parseTimeout the task's timeout; each piece that arrives counts as progress
      * @param chunkBytes   the most to ask for at a time
+     * @param window       the most pieces asked for or waiting at once
      */
-    RemoteContent(ParseTimeout parseTimeout, int chunkBytes) {
+    RemoteContent(ParseTimeout parseTimeout, int chunkBytes, int window) {
         this.parseTimeout = parseTimeout;
         this.chunkBytes = chunkBytes;
+        this.window = window;
     }
 
     int chunkBytes() {
@@ -75,7 +77,7 @@ final class RemoteContent extends InputStream {
         if (ended || closed) {
             return 0;
         }
-        return Math.max(0, WINDOW - asked - arrived.size());
+        return Math.max(0, window - asked - arrived.size());
     }
 
     /** Whether replies are still worth reading as they come. */
